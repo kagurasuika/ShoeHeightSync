@@ -88,19 +88,25 @@ flowchart TD
 
 ```mermaid
 stateDiagram-v2
+  state "Default view" as Idle
+  state "Hold head" as Freeze
+  state "Move view A / B" as Move
+  state "Track again" as Release
+  state "View N" as Held
+  state "Seat or pose tool" as Away
   [*] --> Loading
-  Loading --> Default: 1.5 秒，且是本人
-  Default --> Settle: 站稳，且 Level 不为 0
-  Settle --> Default: 动了
+  Loading --> Idle: 1.5 秒，且是本人
+  Idle --> Settle: 站稳，且 Level 不为 0
+  Settle --> Idle: 动了
   Settle --> Latch: 0.25 秒
-  Latch --> HoldHead: 记住 Upright 和 Level
-  HoldHead --> MoveView: 0.3 秒，头停稳
-  MoveView --> TrackAgain: 连续进入 14 次
-  TrackAgain --> ViewN: 放开头
-  ViewN --> Clear: Level 变了 / 视角被清掉 / 蹲下
-  ViewN --> Seat: 坐下 / 其他工具占用
-  Seat --> Clear: 结束
-  Clear --> Default: 视角还原
+  Latch --> Freeze: 记住 Upright 和 Level
+  Freeze --> Move: 0.3 秒，头停稳
+  Move --> Release: 连续进入 14 次
+  Release --> Held: 放开头
+  Held --> Clear: Level 变了，视角被清掉，或蹲下
+  Held --> Away: 坐下，或其他工具占用
+  Away --> Clear: 结束
+  Clear --> Idle: 视角还原
 ```
 
 ## 不能破坏的规则
