@@ -43,7 +43,9 @@ VRChat 模型换鞋时，自动调整站立高度，让每双鞋的鞋底都刚�
 
 ## 二次开发
 
-**接手开发的人和 AI Agent 请先读 [docs/development.md](docs/development.md)**。里面有代码地图、不能破坏的规则、测试方法和待办。
+从 **[docs/development.md](docs/development.md)** 开始，里面有代码地图、不能破坏的规则、测试方法和待办。
+
+用 AI Agent 开发时，可以让它先读这份指南，也可以不读，由你决定。[AGENTS.md](AGENTS.md) 会让 Agent 先告诉你这件事。
 
 | 文档 | 内容 |
 |---|---|
