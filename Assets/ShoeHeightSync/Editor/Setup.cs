@@ -1,0 +1,149 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using nadena.dev.modular_avatar.core;
+using UnityEditor;
+using UnityEngine;
+using VRC.SDK3.Avatars.Components;
+using VRC.SDK3.Avatars.ScriptableObjects;
+using Shoe = ShoeHeightSync.ShoeHeightConfig.Shoe;
+
+namespace ShoeHeightSync
+{
+    /// <summary>Adds the one child object to the avatar and keeps its shoe list up to date. Every edit can be undone.</summary>
+    internal static class Setup
+    {
+        public const string Name = "鞋底高度同步";
+
+        public static void Edit(ShoeHeightConfig cfg, Action change)
+        {
+            Undo.RecordObject(cfg, Name);
+            change();
+            EditorUtility.SetDirty(cfg);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(cfg);
+        }
+
+        public static ShoeHeightConfig Create(VRCAvatarDescriptor avatar)
+        {
+            var go = new GameObject(Name);
+            Undo.RegisterCreatedObjectUndo(go, Name);
+            go.transform.SetParent(avatar.transform, false);
+            var cfg = go.AddComponent<ShoeHeightConfig>();
+            Repair(cfg);
+            return cfg;
+        }
+
+        /// <summary>Adds whatever is missing of the synced parameter and the menu switch. The shoe list is not touched.</summary>
+        public static void Repair(ShoeHeightConfig cfg)
+        {
+            if (!Parameters(cfg))
+            {
+                if (!cfg.TryGetComponent(out ModularAvatarParameters p)) p = Undo.AddComponent<ModularAvatarParameters>(cfg.gameObject);
+                Undo.RecordObject(p, Name);
+                p.parameters.Add(new ParameterConfig
+                { nameOrPrefix = BuildPass.Param, remapTo = "", syncType = ParameterSyncType.Bool, defaultValue = 1, hasExplicitDefaultValue = true, saved = true });
+                PrefabUtility.RecordPrefabInstancePropertyModifications(p);
+            }
+            if (cfg.menuItem) return;
+            var menu = new GameObject(Name);
+            Undo.RegisterCreatedObjectUndo(menu, Name);
+            menu.transform.SetParent(cfg.transform, false);
+            var item = menu.AddComponent<ModularAvatarMenuItem>();
+            item.Control = new VRCExpressionsMenu.Control
+            { name = Name, type = VRCExpressionsMenu.Control.ControlType.Toggle, value = 1, parameter = new VRCExpressionsMenu.Control.Parameter { name = BuildPass.Param } };
+            item.isDefault = DefaultOn(Parameters(cfg));
+            menu.AddComponent<ModularAvatarMenuInstaller>();
+            Edit(cfg, () => cfg.menuItem = menu);
+        }
+
+        /// <summary>
+        /// Measures again. New shoes are added, changed ones updated, removed ones only flagged.
+        /// Choices the user made (on/off, manual height, fine-tuning, trigger) are kept.
+        /// </summary>
+        public static Dictionary<Shoe, string> Rescan(ShoeHeightConfig cfg, Footwear feet)
+        {
+            var notes = new Dictionary<Shoe, string>();
+            Edit(cfg, () =>
+            {
+                foreach (var shoe in cfg.shoes)
+                {
+                    if (!shoe.IsOn(feet.root)) { notes[shoe] = "已不在模型上"; continue; }
+                    float now = Mathf.Round(feet.Measure(shoe.mesh, shoe.Trigger) * 10000) / 10;
+                    if (float.IsNaN(now)) { notes[shoe] = shoe.manual ? "测不到鞋底，使用手动高度" : "测不到鞋底，请改用手动高度"; continue; }
+                    if (Mathf.Abs(now - shoe.measuredMm) >= 0.1f) notes[shoe] = $"已变化：{shoe.measuredMm:0.0} → {now:0.0} mm";
+                    shoe.measuredMm = now;
+                }
+                foreach (var found in feet.Scan().Where(f => cfg.shoes.All(s => s.mesh != f.mesh)))
+                {
+                    var shoe = new Shoe { mesh = found.mesh, measuredMm = found.dropMm, use = found.recommended };
+                    cfg.shoes.Add(shoe);
+                    notes[shoe] = found.note ?? "新增";
+                }
+                if (cfg.mainChosen) return;
+                var outfit = OutfitState.For(feet.root, null);
+                var worn = cfg.shoes.Where(s => s.use && s.IsOn(feet.root) && s.Drop > Footwear.MinAdjust && outfit.IsActive(s.Trigger.transform)).OrderByDescending(s => s.Drop).FirstOrDefault();
+                cfg.main = worn?.mesh;
+                cfg.mainChosen = cfg.shoes.Count > 0;
+            });
+            return notes;
+        }
+
+        /// <summary>What a rescan would change, in words. Used by the window and by the check before upload.</summary>
+        public static List<string> Differences(ShoeHeightConfig cfg, Footwear feet)
+        {
+            var list = new List<string>();
+            foreach (var s in cfg.shoes.Where(s => s.use))
+            {
+                if (!s.IsOn(feet.root)) { list.Add($"{(s.mesh ? s.mesh.name : "有一双鞋")}：已不在模型上"); continue; }
+                if (s.manual) continue;
+                float now = feet.Measure(s.mesh, s.Trigger) * 1000;
+                if (float.IsNaN(now)) list.Add($"{s.mesh.name}：测不到鞋底了");
+                else if (Mathf.Abs(now - s.measuredMm) > 0.5f) list.Add($"{s.mesh.name}：{s.measuredMm:0.0} → {now:0.0} mm");
+            }
+            foreach (var f in feet.Scan().Where(f => f.recommended && cfg.shoes.All(s => s.mesh != f.mesh)))
+                list.Add($"发现新鞋子 {f.mesh.name}（低于地面 {f.dropMm:0.0} mm）");
+            return list;
+        }
+
+        public static ModularAvatarParameters Parameters(ShoeHeightConfig cfg) =>
+            cfg.TryGetComponent(out ModularAvatarParameters p) && p.parameters.Any(x => x.nameOrPrefix == BuildPass.Param) ? p : null;
+
+        public static bool DefaultOn(ModularAvatarParameters p) => p.parameters.First(x => x.nameOrPrefix == BuildPass.Param).defaultValue > 0.5f;
+
+        public static void SetDefaultOn(ShoeHeightConfig cfg, ModularAvatarParameters p, bool on)
+        {
+            var item = cfg.menuItem ? cfg.menuItem.GetComponent<ModularAvatarMenuItem>() : null;
+            Undo.RecordObjects(item ? new UnityEngine.Object[] { p, item } : new UnityEngine.Object[] { p }, Name);
+            int i = p.parameters.FindIndex(x => x.nameOrPrefix == BuildPass.Param);
+            var value = p.parameters[i];
+            value.defaultValue = on ? 1 : 0; value.hasExplicitDefaultValue = true;
+            p.parameters[i] = value;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(p);
+            if (!item) return;
+            item.isDefault = on;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(item);
+        }
+
+        /// <summary>The MA submenu the switch was dragged into by hand, or null.</summary>
+        public static Transform DraggedInto(ShoeHeightConfig cfg)
+        {
+            var parent = cfg.menuItem ? cfg.menuItem.transform.parent : null;
+            if (!parent) return null;
+            if (parent.TryGetComponent(out ModularAvatarMenuGroup g) && (!g.targetObject || g.targetObject == parent.gameObject)) return parent;
+            return parent.TryGetComponent(out ModularAvatarMenuItem m) && m.PortableControl.Type == PortableControlType.SubMenu && m.MenuSource == SubmenuSource.Children
+                && (!m.menuSource_otherObjectChildren || m.menuSource_otherObjectChildren == parent.gameObject) ? parent : null;
+        }
+
+        public static string MenuPlace(ShoeHeightConfig cfg, VRCAvatarDescriptor avatar)
+        {
+            var into = DraggedInto(cfg);
+            if (into) return into.name;
+            if (!cfg.menuItem.TryGetComponent(out ModularAvatarMenuInstaller installer)) return null;
+            // MA's own menu picker marks a submenu with an install target; the type is internal, so read the serialized field.
+            foreach (var target in avatar.GetComponentsInChildren<AvatarTagComponent>(true).Where(c => c.GetType().Name == "ModularAvatarMenuInstallTarget"))
+                using (var data = new SerializedObject(target))
+                    if (data.FindProperty("installer")?.objectReferenceValue == installer) return target.transform.parent.name;
+            return installer.installTargetMenu ? installer.installTargetMenu.name : "根菜单";
+        }
+    }
+}

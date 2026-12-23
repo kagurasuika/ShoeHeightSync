@@ -1,0 +1,29 @@
+{
+    "name": "ShoeHeightSync.Dev",
+    "rootNamespace": "ShoeHeightSync.Dev",
+    "references": [
+        "ShoeHeightSync",
+        "ShoeHeightSync.Editor",
+        "nadena.dev.ndmf",
+        "nadena.dev.ndmf.runtime",
+        "nadena.dev.modular-avatar.core",
+        "lyuma.av3emulator"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "lyuma.av3emulator",
+            "expression": "",
+            "define": "SHOE_AV3EMULATOR"
+        }
+    ],
+    "noEngineReferences": false
+}

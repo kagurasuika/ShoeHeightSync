@@ -1,0 +1,21 @@
+# built packages go to GitHub Releases
+/dist/
+__pycache__/
+
+# made by the test mannequin
+/Assets/ShoeHeightSync.Dev/Generated/
+/Assets/ShoeHeightSync.Dev/Generated.meta
+
+# a Unity project opened around this repository
+/Library/
+/Temp/
+/Logs/
+/obj/
+/UserSettings/
+/ProjectSettings/
+/Packages/
+*.csproj
+*.sln
+.vs/
+.vscode/
+.idea/
