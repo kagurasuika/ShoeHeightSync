@@ -59,7 +59,15 @@ namespace ShoeHeightSync
     {
         public const float MinDrop = 0.0015f, MinAdjust = 0.0002f;
         static readonly Regex ShoeName = new Regex(@"shoe|shose|boot|heel|loafer|sneaker|pumps?\b|slipper|sandal|footwear|stiletto|geta|zori|mule|靴(?!下)|鞋|草履|下駄|シューズ|ヒール|ブーツ|パンプス|サンダル|スニーカー|신발|구두|부츠", RegexOptions.IgnoreCase);
-        static readonly Regex LegwearName = new Regex(@"stocking|sock|tights|garter|legging|knee|靴下|ニーソ|タイツ|ストッキング|袜|丝袜|스타킹|양말", RegexOptions.IgnoreCase);
+        static readonly Regex LegwearName = new Regex(@"stocking|sock|tights?|taitu|taitsu|pantyhose|hosiery|garter|legging|ニーソ|靴下|タイツ|ストッキング|ソックス|袜|襪|连裤|스타킹|양말", RegexOptions.IgnoreCase);
+        static string MeshName(Renderer r) => r is SkinnedMeshRenderer s && s.sharedMesh ? s.sharedMesh.name :
+            r.TryGetComponent(out MeshFilter filter) && filter.sharedMesh ? filter.sharedMesh.name : "";
+        // Mesh/object names only: a boot can share a material atlas with stockings.
+        internal static bool IsLegwear(Renderer r) => r && (LegwearName.IsMatch(r.name) ||
+            (!ShoeName.IsMatch(r.name) && LegwearName.IsMatch(MeshName(r))));
+        internal static bool IsShoe(Renderer r) => r && !IsLegwear(r) && (ShoeName.IsMatch(r.name) || ShoeName.IsMatch(MeshName(r)));
+        internal static bool LegacySock(ShoeHeightConfig.Shoe s) => !s.addedByHand && !s.manual && !s.trigger &&
+            Mathf.Approximately(s.trimMm, 0) && IsLegwear(s.mesh);
         static readonly Regex FootShape = new Regex(@"heel|tiptoe|toe|foot|feet|shoe|shrink|hide|ヒール|つま先|足|踮|鞋|靴", RegexOptions.IgnoreCase);
         static readonly Regex FootBone = new Regex(@"foot|toe|ankle|足首|つま先", RegexOptions.IgnoreCase);
 
@@ -206,21 +214,17 @@ namespace ShoeHeightSync
             return count >= 6 && !float.IsInfinity(y) ? -y : float.NaN;
         }
 
-        public List<Found> Scan()
+        public List<Found> Scan(ISet<Renderer> alreadyMeasured = null)
         {
             var list = new List<Found>();
             foreach (var r in root.GetComponentsInChildren<Renderer>(true))
             {
                 if (!(r is SkinnedMeshRenderer || r is MeshRenderer) || Stripped(r.transform)) continue;
-                bool legwear = LegwearName.IsMatch(r.name), named = !legwear && ShoeName.IsMatch(r.name);
-                // Without readable weights there is no telling a low hem from a shoe, so go by the name alone.
-                if (!named && r is SkinnedMeshRenderer locked && locked.sharedMesh && !locked.sharedMesh.isReadable) continue;
-                // Bound to the avatar's own feet and not named like footwear: the body itself. Anything missed here can be added by hand.
-                if (!named && !legwear && r is SkinnedMeshRenderer s && s.bones.Contains(leftFoot)) continue;
+                if (alreadyMeasured?.Contains(r) == true || !IsShoe(r)) continue;
                 float drop = Measure(r);
-                if (float.IsNaN(drop) || drop < MinDrop && !named) continue;
-                list.Add(new Found { mesh = r, dropMm = Mathf.Round(drop * 10000f) / 10f, recommended = drop >= MinDrop && !legwear,
-                    note = legwear ? "袜类，默认不参与" : drop < MinDrop ? "鞋底没有低于地面，不需要调整" : null });
+                if (!float.IsFinite(drop)) continue;
+                list.Add(new Found { mesh = r, dropMm = Mathf.Round(drop * 10000f) / 10f, recommended = drop >= MinDrop,
+                    note = drop < MinDrop ? "鞋底没有明显低于地面，不需要调整" : null });
             }
             return list.OrderBy(f => f.mesh.transform.GetSiblingIndex()).ToList();
         }

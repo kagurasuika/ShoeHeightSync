@@ -24,6 +24,7 @@ namespace ShoeHeightSync
             public GameObject trigger;
             public bool use = true;
             public bool manual;
+            [HideInInspector] public bool addedByHand; // Explicit mesh choice, independent of manual height.
             [Tooltip("鞋底低于地面（模型原点）多少毫米")] public float manualMm;
             public float trimMm;
             public float measuredMm;

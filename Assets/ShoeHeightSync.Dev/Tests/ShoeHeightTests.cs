@@ -56,6 +56,53 @@ namespace ShoeHeightSync.Tests
             Assert.That(Differences(cfg), Is.Empty);
         }
 
+        [Test] public void Socks_do_not_become_shoes_and_explicit_mesh_choices_survive_rescan()
+        {
+            var cfg = Scanned();
+            var boots = Shoe(cfg, "Boots");
+            var socks = new List<ShoeHeightConfig.Shoe>();
+            foreach (var name in new[] { "Knee_Socks", "04taitu", "CC_Stocking", "靴下", "连裤袜" })
+            {
+                // Same bones, geometry and mesh asset as the boots, but a legwear object.
+                var copy = Object.Instantiate(boots.mesh.gameObject, boots.mesh.transform.parent);
+                copy.name = name;
+                socks.Add(new ShoeHeightConfig.Shoe { mesh = copy.GetComponent<Renderer>() });
+            }
+            Assert.That(Differences(cfg), Is.Empty);
+            Rescan(cfg);
+            Assert.That(cfg.shoes.Count, Is.EqualTo(3));
+
+            cfg.shoes.AddRange(socks);
+            socks[1].addedByHand = true;
+            socks[2].trimMm = 1;
+            socks[3].manual = true;
+            socks[4].trigger = boots.Trigger;
+            Rescan(cfg);
+            Rescan(cfg);
+            Assert.That(cfg.shoes.Contains(socks[0]), Is.False);
+            foreach (var s in socks.Skip(1)) Assert.That(cfg.shoes.Contains(s), Is.True);
+            Assert.That(socks[0].mesh != null, "only the row should be removed");
+            Assert.That(cfg.main.name, Is.EqualTo("Sneakers"));
+        }
+
+        [Test] public void Preview_checks_geometry_even_when_a_saved_height_would_report_a_perfect_fit()
+        {
+            var cfg = Scanned();
+            var boots = Shoe(cfg, "Boots");
+            boots.measuredMm = 3.5f;
+            using (var feet = new Footwear(avatar))
+            using (var preview = new Preview(feet))
+            {
+                var sole = preview.VisibleSole(boots);
+                Assert.That(sole * 1000, Is.EqualTo(-Depth("Boots")).Within(0.11f));
+                var wrong = Preview.Fit.For(cfg, feet, boots.Drop);
+                Assert.That(wrong.Y(sole) * 1000, Is.EqualTo(3.5f - Depth("Boots")).Within(0.11f));
+                var correct = Preview.Fit.For(cfg, feet, Depth("Boots") * 0.001f);
+                Assert.That(correct.Y(sole), Is.EqualTo(0).Within(0.00011f));
+                Assert.That(boots.measuredMm, Is.EqualTo(3.5f));
+            }
+        }
+
         [Test] public void Measuring_ignores_where_the_avatar_stands_and_how_it_is_turned()
         {
             go.transform.SetPositionAndRotation(new Vector3(3, 2, -5), Quaternion.Euler(0, 77, 0));
