@@ -106,7 +106,7 @@ namespace ShoeHeightSync
             EditorGUILayout.Space(5);
             using (new EditorGUILayout.HorizontalScope())
             {
-                GUILayout.Label("鞋底高度同步   /   2.0.1", EditorStyles.boldLabel);
+                GUILayout.Label("鞋底高度同步   /   2.1.0", EditorStyles.boldLabel);
                 if (cfg) GUILayout.Label($"已启用 {cfg.shoes.Count(s => s.use)} / {cfg.shoes.Count}", EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
             }
             var next = (VRCAvatarDescriptor)EditorGUILayout.ObjectField("场景模型", avatar, typeof(VRCAvatarDescriptor), true);

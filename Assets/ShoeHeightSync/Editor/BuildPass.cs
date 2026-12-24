@@ -33,6 +33,7 @@ namespace ShoeHeightSync
         internal const string Param = "ShoeHeightSync", Holder = "__ShoeHeightSync";
         const string One = Param + "/One", Worn = Param + "/Worn", Ready = Param + "/Ready";
         const float BootSeconds = 0.5f;
+        const float BareSeconds = 0.25f; // outfits often take the old shoes off a moment before the new ones are on
 
         protected override void Configure()
         {
@@ -74,7 +75,7 @@ namespace ShoeHeightSync
                 {
                     // Local parameters cost no sync bits, but being listed is what carries them from one playable layer to the next.
                     if (!cfg.TryGetComponent(out ModularAvatarParameters p)) p = cfg.gameObject.AddComponent<ModularAvatarParameters>();
-                    foreach (var (name, type) in new[] { (Raise.Level, ParameterSyncType.Int), (Raise.Busy, ParameterSyncType.Bool), (Raise.Lost, ParameterSyncType.Bool) })
+                    foreach (var (name, type) in new[] { (Raise.Level, ParameterSyncType.Int), (Raise.Busy, ParameterSyncType.Bool) })
                         p.parameters.Add(new ParameterConfig { nameOrPrefix = name, remapTo = "", syncType = type, localOnly = true, saved = false });
                 }
             }
@@ -177,7 +178,7 @@ namespace ShoeHeightSync
                     c.GlobalWeight = 1; c.Locked = true; c.IsActive = true;
                 }
 
-            if (raise && Raise.Install(asc, avatar, animator, rises) is string failed)
+            if (raise && Raise.Install(asc, animator, rises) is string failed)
             { Report(ErrorSeverity.Error, $"鞋底高度同步：{failed}，已跳过。", cfg); return; }
 
             builder.VisibilityLayer();
@@ -348,9 +349,9 @@ namespace ShoeHeightSync
                 bool split = raise && sizes.Count > 0 && fx.IsNumber("TrackingType"); // more than three points: scale instead
 
                 var machine = Layer("ShoeHeight Level").StateMachine;
-                VirtualState State(string name, int value, string size)
+                VirtualState State(string name, int value, string size, float length = 1f / 60)
                 {
-                    var clip = Set(name, 1f / 60, (Worn, size != null && size != sizes[0] ? 1 : 0));
+                    var clip = Set(name, length, (Worn, size != null && size != sizes[0] ? 1 : 0));
                     foreach (var s in sizes) clip.SetFloatCurve(s, typeof(GameObject), "m_IsActive", Flat(s == (size ?? sizes[0]) ? 1 : 0));
                     var state = machine.AddState(name, clip);
                     state.WriteDefaultValues = writeDefaults;
@@ -363,24 +364,43 @@ namespace ShoeHeightSync
                 any.Add(When.To(off, 0, fx.Is(master, false)));
                 any.Add(When.To(off, 0, fx.Is(Ready, false)));
 
-                void Add(string name, Level level, IEnumerable<AnimatorCondition> when)
+                // With trackers the height comes from the size, without them from the Level parameter.
+                IEnumerable<(string name, int value, string size, AnimatorCondition[] when)> Ways(string name, Level level, IEnumerable<AnimatorCondition> when)
                 {
                     var all = when.Append(fx.Is(master, true)).Append(fx.Is(Ready, true)).ToArray();
-                    if (raise)
-                        any.Add(When.To(Stay(name, level.value, null), 0, split ? all.Append(fx.Below("TrackingType", 3.5f)).ToArray() : all));
-                    if (!raise || split)
-                        any.Add(When.To(Stay(raise ? name + " (full body)" : name, 0, level.size), 0, split ? all.Append(fx.Above("TrackingType", 3.5f)).ToArray() : all));
+                    if (raise) yield return (name, level.value, null, split ? all.Append(fx.Below("TrackingType", 3.5f)).ToArray() : all);
+                    if (!raise || split) yield return (raise ? name + " (full body)" : name, 0, level.size, split ? all.Append(fx.Above("TrackingType", 3.5f)).ToArray() : all);
                 }
-                var states = new Dictionary<string, VirtualState>();
-                VirtualState Stay(string name, int value, string size) => states.TryGetValue(name, out var s) ? s : states[name] = State(name, value, size);
 
+                var worn = new List<(VirtualState on, VirtualState leaving)>();
                 var taller = new List<AnimatorCondition>();
                 for (int i = 0; i < levels.Count; i++)
                 {
-                    foreach (var v in levels[i].visible) Add($"Shoe {i + 1}", levels[i], taller.Append(fx.Is(v, true)));
+                    var states = new Dictionary<string, VirtualState>();
+                    foreach (var v in levels[i].visible)
+                        foreach (var way in Ways($"Shoe {i + 1}", levels[i], taller.Append(fx.Is(v, true))))
+                        {
+                            if (!states.TryGetValue(way.name, out var on))
+                            {
+                                states[way.name] = on = State(way.name, way.value, way.size);
+                                worn.Add((on, State(way.name + " taken off", way.value, way.size, BareSeconds)));
+                            }
+                            any.Add(When.To(on, 0, way.when));
+                        }
                     taller.AddRange(levels[i].visible.Select(v => fx.Is(v, false)));
                 }
-                Add("No shoe", bare, taller);
+
+                // Bare feet count only after a moment without any shoe; until then the last height stays, so the body does not dip while clothes change.
+                var none = Ways("No shoe", bare, taller).Select(w => (state: State(w.name, w.value, w.size), w.when)).ToList();
+                List<VirtualStateTransition> ToBare(VirtualState except = null) => none.Where(n => n.state != except).Select(n => When.To(n.state, 0, n.when)).ToList();
+                off.Transitions = ToBare().ToImmutableList();
+                foreach (var (state, _) in none) state.Transitions = ToBare(state).ToImmutableList();
+                foreach (var (on, leaving) in worn)
+                {
+                    on.Transitions = ImmutableList.Create(When.To(leaving, 0, taller.ToArray()));
+                    var later = ToBare(); foreach (var t in later) t.ExitTime = 1;
+                    leaving.Transitions = later.ToImmutableList();
+                }
                 machine.AnyStateTransitions = any.ToImmutable();
             }
 

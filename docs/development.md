@@ -25,7 +25,7 @@
 Assets/ShoeHeightSync/            安装包的全部内容
   Runtime/ShoeHeightConfig.cs     存在模型上的设置（鞋子列表、主鞋、调整方式）。唯一的数据格式
   Editor/BuildPass.cs             NDMF 入口。校验、主鞋、FX 层（哪双鞋可见 → 第几档高度）
-  Editor/Raise.cs                 Base 层：抬高身体、定住头部、移动视角、给其他工具让路
+  Editor/Raise.cs                 Base 层：抬高身体、让视角跟随、给其他工具让路
   Editor/Footwear.cs              找脚骨、找鞋、量鞋底。Baker 负责烘焙网格
   Editor/OutfitState.cs           推算「穿上某件衣服时」哪些物体和形态键是开的（只读，不改场景）
   Editor/Setup.cs                 创建子对象、重新检测、找差异、菜单位置
@@ -46,7 +46,7 @@ tools/pack.py                     不开 Unity 就能打出 .unitypackage
 flowchart TD
   A["Resolving 阶段，在 Modular Avatar 之前<br/>BuildPass.Verify"] --> B["和场景里的设置比对，有变化就提醒"]
   B --> C["StandOnMainShoe：放一个 MA Floor Adjuster<br/>骨架和视角球抬高到主鞋的高度"]
-  C --> D["登记三个本地参数 Level / Busy / Lost"]
+  C --> D["登记两个本地参数 Level / Busy"]
   D --> E["MA、VRCFury 等处理完换装"]
   E --> F["Optimizing 阶段，在 AAO 之前<br/>BuildPass.Execute"]
   F --> G["Builder.Visibility：找出控制每双鞋显隐的曲线<br/>复制成动画参数"]
@@ -66,48 +66,53 @@ flowchart TD
 | `ShoeHeightSync` | Bool，同步 | 菜单 | 总开关 |
 | `/Level` | Int，本地 | FX `ShoeHeight Level` | 第几档高度，0 = 主鞋高度 |
 | `/Busy` | Bool，本地 | 其他工具的状态（`WatchOthers` 加的驱动） | 别的工具正占用视角 |
-| `/Lost` | Bool，本地 | 同上 | 别的工具清掉了视角，需要重新设置 |
 | `/OnN`、`/ShoeN`、`/Ready`、`/One`、`/Worn` | Float，FX 内部 | 动画曲线 | 物体显隐 → 每双鞋是否可见 |
-| `/Up`、`/Latched`、`/Held`、`/Count`、`/Hold`、`/Clock` | Base 内部 | 见下 | 移动视角的流程用 |
+| `/Still` | Float，Base 内部 | Base `ShoeHeight Still` | 1 = 已经站定，正在播放的是站姿 |
+| `/Follow`、`/Clock`、`/Count`、`/Held` | Base 内部 | 见下 | 视角跟随的流程用 |
 
-`/Level`、`/Busy`、`/Lost` 登记在表情参数里（不同步），因为要在 FX 和 Base 两个动画控制器之间传递。
+`/Level`、`/Busy` 登记在表情参数里（不同步），因为要在 FX 和 Base 两个动画控制器之间传递。
 
 ## 游戏里的动画层
 
 **FX**
 
 - `ShoeHeight Signals`：把物体的显隐变成 0/1 参数。加载后的前 0.5 秒不动作，让 VRChat 先按上传时的样子测量模型。
-- `ShoeHeight Level`：最高的可见鞋获胜，用参数驱动写 `Level`。`TrackingType` 大于 3（有追踪器）时改为打开对应的缩放物体，`Level` 写 0。
+- `ShoeHeight Level`：最高的可见鞋获胜，用参数驱动写 `Level`。`TrackingType` 大于 3（有追踪器）时改为打开对应的缩放物体，`Level` 写 0。脱掉最后一双鞋后等 0.25 秒才算赤脚，避免换装的间隙里身体先降再升。
 
 **Base**（在 `Raise.cs`）
 
-- `ShoeHeight Upright`：平时跟随 `Upright`；`Latched` 为真时保持旧值。视角移动后 `Upright` 会跟着变，所以要先记住。
+- `ShoeHeight Still`：站定 0.4 秒后 `Still` 变成 1；从蹲下、趴下起身时等 1 秒，因为动作要先经过蹲姿。站定指在地面、没坐下、没做表情动作、没移动、`Upright` 高于 0.82。
+- `ShoeHeight Clock`：`Follow` 为真时计时，并把 `Count` 清零。
 - `ShoeHeight View`：只对穿戴者本人运行的流程，见下图。
-- `ShoeHeight Pose`：只有「空」和「站姿」两个状态，由 `Hold` 控制，负责把头定在准确高度。
-- `ShoeHeight Body`：加法层，按 `Level` 改 `RootT.y`。所有人的客户端都运行。
+- `ShoeHeight Body`：加法层，按 `Level` 改 `RootT.y`，0.15 秒过渡。所有人的客户端都运行。
 
 ```mermaid
 stateDiagram-v2
   state "Default view" as Idle
-  state "Hold head" as Freeze
-  state "Move view A / B" as Move
-  state "Track again" as Release
+  state "Follow A / B" as Move
   state "View N" as Held
-  state "Seat or pose tool" as Away
+  state "Hand over" as Over
+  state "Clear / Clear and release" as Clear
   [*] --> Loading
-  Loading --> Idle: 1.5 秒，且是本人
-  Idle --> Settle: 站稳，且 Level 不为 0
-  Settle --> Idle: 动了
-  Settle --> Latch: 0.25 秒
-  Latch --> Freeze: 记住 Upright 和 Level
-  Freeze --> Move: 0.3 秒，头停稳
-  Move --> Release: 连续进入 14 次
-  Release --> Held: 放开头
-  Held --> Clear: Level 变了，视角被清掉，或蹲下
-  Held --> Away: 坐下，或其他工具占用
-  Away --> Clear: 结束
+  Loading --> Waiting: 1.5 秒，且是本人
+  Waiting --> Clear: 没有坐下，也没有其他工具占用
   Clear --> Idle: 视角还原
+  Idle --> Start: 站定，且 Level 不为 0
+  Start --> Move: 髋部改听动画
+  Move --> Arrived: 满 14 次，且满 0.35 秒
+  Move --> Interrupted: 动了
+  Move --> Over: 坐下，或其他工具占用
+  Interrupted --> Start: 重新站定
+  Over --> Clear: 它们结束
+  Arrived --> Held: 髋部恢复追踪
+  Held --> Start: Level 变成另一档，且站定
+  Held --> Clear: Level 变成 0
+  Held --> Waiting: 坐下，或其他工具占用
 ```
+
+`View N` 不看 `Upright`。蹲下、趴下、头显高度变化都不是重新设置视角的理由，原因见[决策记录](decisions.md#21-换鞋不再摆姿势)。
+
+其他工具清除姿势空间的动作也由这一层代做（`WatchOthers` 会把它们的去掉）：它们确实移动过视角才清除，否则保持鞋子的视角。Sitting 控制器除外。
 
 ## 不能破坏的规则
 
@@ -115,9 +120,9 @@ stateDiagram-v2
 
 1. **场景里的模型不能被改动**。只能新增「鞋底高度同步」这一个子对象，其他一切只在构建副本里做。
 2. **不要把缩放骨架当成主要做法**。用户用过 1.0 后明确否定了它。
-3. **`ShoeHeight Pose` 只能有两个状态**。一层播过人形姿势后，再经过第二个空状态，Unity 会把身体写回默认值，人物塌到地面。
+3. **换鞋不能改变姿势，也不能因为 `Upright` 变化而重新设置视角**。2.0 两样都做了，客户端里会不停抖动。如果以后确实需要在某一层播放姿势，注意那一层只能有两个状态：播过人形姿势后再经过第二个空状态，Unity 会把身体写回默认值，人物塌到地面。
 4. **加法动画必须带至少一条肌肉曲线**，否则 Unity 忽略它的 `RootT.y`，人物不会升高。现在用的是值为 0 的 `Spine Front-Back`。
-5. **`Pose` 层的状态要带 StateMachineBehaviour**。AAO 会把简单的两状态层合成混合树（`ShoeHeight Upright` 就被合并了，不影响功能）；这一层如果被合并，预计会触发第 3 条。带行为的状态不会被合并。
+5. **`Clock` 层的状态要带 StateMachineBehaviour**。AAO 会把简单的两状态层合成混合树，混合树没有时间，计时就失效了。带行为的状态不会被合并。
 6. **只动画物体开关，不动画约束的权重**。VRChat 的镜子副本不复制约束设置。
 7. **清楚地区分本人和所有人**：`View` 层只在 `IsLocal` 时运行；`Level` 和 `Body` 在所有客户端运行。
 8. **不要改 `.meta` 里的 ID，也不要改 `ShoeHeightConfig` 的字段名**。改了之后，旧模型上的设置会丢失。新字段要有合理的默认值，让旧设置能直接升级。
@@ -136,7 +141,7 @@ Unity 里打开 **Window → General → Test Runner → EditMode**，运行 `Sh
 Unity.exe -batchmode -projectPath <项目> -runTests -testPlatform EditMode -assemblyNames ShoeHeightSync.Tests -testResults results.xml -logFile unity.log
 ```
 
-覆盖测量、重新检测、构建结果、每档高度是否精确，以及「放开头之后身体不会塌」。
+覆盖测量、重新检测、构建结果、每档高度是否精确，以及「换鞋不改变姿势」「头显高度变化不会触发视角重设」。
 
 ### 2. 运行模式检查
 
@@ -144,7 +149,7 @@ Unity.exe -batchmode -projectPath <项目> -runTests -testPlatform EditMode -ass
 
 1. 创建测试人偶，用工具检测一次鞋子。
 2. 在场景里建一个空物体，加上 `LyumaAv3Emulator` 组件，进入 Play。
-3. 菜单 **Tools → 鞋底高度同步 开发 → 运行模式：逐套换装并记录**。约 45 秒，结果在 Console 和 `Library/ShoeHeightSync/probe.txt`，最后一行是 `PASS` 或 `FAIL`。
+3. 菜单 **Tools → 鞋底高度同步 开发 → 运行模式：逐套换装并记录**。约 1 分钟，结果在 Console 和 `Library/ShoeHeightSync/probe.txt`，最后一行是 `PASS` 或 `FAIL`。
 
 也可以不开窗口，一条命令跑完上面三步。退出码 0 是通过，1 是失败，2 是没跑起来。**不要加 `-quit`**，它会自己退出：
 
@@ -160,17 +165,24 @@ Unity.exe -batchmode -projectPath <项目> -executeMethod ShoeHeightSync.Dev.Bat
 ShoeHeightSync.Dev.PlayProbe.Run("模型物体名", "换装参数名", (0, "主鞋", 0f), (1, "靴子", 15f));
 ```
 
-正常的输出是这样（测试人偶）：
+正常的输出是这样（测试人偶，节选）：
 
 ```
-step                 level  hips mm  mirror  lowest   view mm  verdict
-Sneakers                 0        0       0       0         0  ok
-Boots                    2    +15.0   +15.0       0     +13.3  ok
-PlatformHeels            1    +50.0   +50.0      15     +48.3  ok
-Barefoot                 3    -10.0   -10.0     -10     -11.7  ok
+step                 level  hips mm  mirror  lowest   view mm  moves   sets    dip   turn  verdict
+(idle animation: eyes -13.4 mm from the view ball)
+Sneakers                 0        0       0       0         0      0      0    0.0    0.0  ok
+Boots                    2    +15.0   +15.0       0      +1.6     34      1    0.0    0.0  ok
+PlatformHeels            1    +50.0   +50.0      15     +36.6     54      1    0.0    0.0  ok
+headset up and down      1    +50.0   +50.0      50     +36.6      0      0    0.0    0.0  ok
+get up                   1    +50.0   +50.0     -98     +36.6      0      0    0.0    0.0  ok
 ```
 
-`hips` 和 `view` 是身体和视角比主鞋高多少，`mirror` 是别人和镜子里看到的高度。`lowest` 是过程中身体最低的位置，站着时低于 -100 会判为 `FELL`，也就是塌到地面了。
+- `hips`、`view`：身体和视角比主鞋高多少。`mirror`：别人和镜子里看到的高度。
+- `moves`：视角被移动了几次。换鞋时是连续跟随，几十次正常；头显高度变化、蹲下、趴下再站起来时必须是 0。
+- `sets`：插件设置了几次视角。换鞋是 1，头显高度变化和起身是 0。行尾写着 `another tool used the viewpoint` 时，说明是模型上的其他工具移动了视角（例如桌面模式的姿势切换工具），起身后插件重新设置一次是正常的。
+- `dip`：身体超出新旧高度范围多少，也就是抖动。`turn`：姿势转了多少度。两个都应该是 0。
+- `lowest`：过程中身体最低的位置，站着时低于 -100 会判为 `FELL`，也就是塌到地面了。
+- 第二行是站立待机动画里眼睛的位置和视角球的差。其他鞋的视角以动画里的头为准，所以会带上这个差，见[决策记录](decisions.md#21-换鞋不再摆姿势)。
 
 ### 3. 客户端检查
 
@@ -183,8 +195,8 @@ Barefoot                 3    -10.0   -10.0     -10     -11.7  ok
 3. 打包并发布：
 
 ```
-python tools/pack.py 2.0.2
-gh release create v2.0.2 dist/ShoeHeightSync-2.0.2.unitypackage --title "v2.0.2" --notes "……"
+python tools/pack.py 2.2.0
+gh release create v2.2.0 dist/ShoeHeightSync-2.2.0.unitypackage --title "v2.2.0" --notes "……"
 ```
 
 安装包文件名只用英文，GitHub 会去掉附件名里的中文。
@@ -195,8 +207,8 @@ gh release create v2.0.2 dist/ShoeHeightSync-2.0.2.unitypackage --title "v2.0.2"
 
 | 想改 | 看这里 |
 |---|---|
-| 头定住的时间太长 | `Raise.cs` 的 `Enters`、`Hold head` 的 0.3 秒、`Settle` 的 0.25 秒。缩短后要在客户端确认视角还能稳定更新 |
-| 判定蹲下的高度 | `Raise.cs` 的 `LowUpright`、`StandingUpright` |
+| 换鞋时升降的快慢 | `Raise.cs` 的 `BodySeconds`。`FollowSeconds` 要比它长，视角才能跟到最后 |
+| 多直才算站着 | `Raise.cs` 的 `Standing`、`NotStanding`。调低之前先确认没有姿势工具会在那个高度播放半蹲 |
 | 有的鞋识别不到 | `Footwear.cs` 的 `ShoeName`、`LegwearName` 正则，以及 `Scan` |
 | 鞋底高度测得不准 | `Footwear.cs` 的 `SoleY`：只取脚骨权重过半、并且在脚附近的顶点 |
 | 预览里衣服状态不对 | `OutfitState.cs`。目前只理解 MA 的换装，其他方式退回到「把父物体都打开」 |
@@ -208,14 +220,14 @@ gh release create v2.0.2 dist/ShoeHeightSync-2.0.2.unitypackage --title "v2.0.2"
 
 按重要性排列。
 
-1. **客户端实测**。2.0 在模拟器里全部通过，但视角移动依赖 VRChat 的 IK。需要确认：
-   - 换鞋后视角是否跟上，高度差多少
-   - 14 次进入姿势空间是否够稳，能不能减少
-   - 视角移动后 `Upright` 的变化是否影响蹲下判定
+1. **2.1 的客户端实测**。2.0 在客户端里会抖动，2.1 改了做法，模拟器里全部通过，但还需要确认：
+   - 换鞋时视角是否平滑跟上
+   - SteamVR 切换坐姿/站姿、OVR 调整高度后是否还会来回升降
+   - 蹲下、趴下再站起来，视角是否保持
    - 远端玩家看到的脚是否贴地
 2. **跳舞时按主鞋高度站立**。Action 层会盖住 Base 层的抬高。可以考虑在 Action 的状态上也加偏移，但要小心和舞蹈自带的位移叠加。
 3. **全身追踪**。等 VRChat 修复姿势空间，就可以去掉缩放补足：删掉 `split` 分支即可。
-4. **视角有 0.4 到 1.7 mm 的误差**，察觉不到，适合拿来练手。定住头部时头骨高度是准的，但头低了约 1°，而视角球在头骨前方。预计在 `Raise.StandingPose` 的校正循环里，把头骨的朝向也一起校正（改 `bodyRotation`）就能消除。
+4. **其他鞋的视角带着待机动画的偏差**（数值见决策记录）。身体和视角彼此一致，只是和主鞋相比差这么多。要消除它就得在移动视角时改变姿势或身体高度，那正是 2.0 抖动的原因，所以除非找到不影响外观的办法，否则不要动。
 5. **预览读取 VRCFury 的换装状态**，这样有形态键联动的鞋会量得更准。
 6. **多语言**。界面和提示都是中文，直接写在代码里。
 7. **VPM 仓库**，让 VCC 可以直接安装和更新。

@@ -154,7 +154,7 @@ namespace ShoeHeightSync.Tests
         {
             Scanned(); Build();
             var ours = avatar.expressionParameters.parameters.Where(p => p.name.StartsWith(BuildPass.Param)).ToDictionary(p => p.name, p => p.networkSynced);
-            Assert.That(ours, Is.EquivalentTo(new Dictionary<string, bool> { { BuildPass.Param, true }, { Raise.Level, false }, { Raise.Busy, false }, { Raise.Lost, false } }));
+            Assert.That(ours, Is.EquivalentTo(new Dictionary<string, bool> { { BuildPass.Param, true }, { Raise.Level, false }, { Raise.Busy, false } }));
         }
 
         [Test] public void Every_level_moves_the_body_by_exactly_its_offset()
@@ -168,33 +168,63 @@ namespace ShoeHeightSync.Tests
             }
         }
 
-        /// <summary>Unity drops the body to the floor when a layer passes through a second empty state after a humanoid pose. See docs/decisions.md.</summary>
-        [Test] public void Holding_the_head_does_not_leave_the_body_on_the_floor()
+        [Test] public void Changing_height_does_not_change_the_pose()
         {
             Scanned(); Build();
-            var pose = Layer(Controller(Kind.Base), "ShoeHeight Pose");
-            Assert.That(pose.stateMachine.states.Length, Is.EqualTo(2), "one empty state and one pose, never more");
+            var bones = Enumerable.Range(0, (int)HumanBodyBones.LastBone).Select(b => go.GetComponent<Animator>().GetBoneTransform((HumanBodyBones)b)).Where(b => b).ToList();
+            using (var play = new Player(go, Controller(Kind.Base)))
+                foreach (float upright in new[] { 1f, 0.5f, 0.2f }) // standing, crouching, prone
+                {
+                    play.animator.SetFloat("Upright", upright);
+                    for (int i = 0; i < 3; i++) play.Hips(0);
+                    var before = bones.Select(b => b.localRotation).ToList();
+                    foreach (int level in new[] { 1, 2, 3 })
+                    {
+                        play.Hips(level);
+                        Assert.That(bones.Select((b, i) => Quaternion.Angle(b.localRotation, before[i])).Max(), Is.LessThan(0.2f), $"upright {upright}, level {level}");
+                    }
+                }
+        }
+
+        /// <summary>Upright changes with every crouch, and for good when the headset sits higher or lower than VRChat expects. Moving the view because of it made the avatar jump again and again.</summary>
+        [Test] public void The_view_is_moved_for_shoes_only_and_not_for_the_headset_height()
+        {
+            Scanned(); Build();
+            var view = Layer(Controller(Kind.Base), "ShoeHeight View").stateMachine;
+            Assert.That(view.anyStateTransitions, Is.Empty);
+            Assert.That(view.states.SelectMany(s => s.state.transitions).SelectMany(t => t.conditions).Select(c => c.parameter), Has.None.EqualTo("Upright"));
+            foreach (var kept in view.states.Select(s => s.state).Where(s => s.name.StartsWith("View ")))
+                Assert.That(kept.transitions.Where(t => t.conditions.Any(c => c.parameter == Raise.Still)).All(t => t.conditions.Any(c => c.parameter == Raise.Level && c.mode == AnimatorConditionMode.NotEqual)), "standing up alone is no reason to move the view");
+            foreach (var control in view.states.SelectMany(s => s.state.behaviours).OfType<VRCAnimatorTrackingControl>())
+                Assert.That(control.trackingHead, Is.EqualTo(VRC_AnimatorTrackingControl.TrackingType.NoChange), "the head stays with the wearer");
+        }
+
+        [Test] public void The_view_waits_for_a_standing_pose()
+        {
+            Scanned(); Build();
             using (var play = new Player(go, Controller(Kind.Base)))
             {
-                float worn = play.Hips(1);
-                for (int i = 0; i < 3; i++)
-                {
-                    play.animator.SetBool("ShoeHeightSync/Hold", true); play.Run();
-                    play.animator.SetBool("ShoeHeightSync/Hold", false);
-                    Assert.That(play.Hips(1), Is.EqualTo(worn).Within(1e-3f), $"after holding {i + 1} times");
-                }
+                float Still(float upright, float speed = 0) { play.animator.SetFloat("Upright", upright); play.animator.SetFloat("VelocityMagnitude", speed); play.Run(); return play.animator.GetFloat(Raise.Still); }
+                Assert.That(new[] { Still(1), Still(0.81f), Still(1, 2), Still(1) }, Is.EqualTo(new[] { 1f, 1f, 0f, 1f }), "half a second after walking is enough");
+                Assert.That(new[] { Still(0.5f), Still(0.81f), Still(0.88f), Still(0.88f), Still(0.88f), Still(1.1f) }, Is.EqualTo(new[] { 0f, 0f, 0f, 0f, 1f, 1f }), "getting up takes longer: through the crouching pose");
             }
         }
 
-        [Test] public void The_held_head_is_where_the_view_ball_expects_it()
+        [Test] public void Bare_feet_count_only_after_a_moment_without_shoes()
         {
-            var head = go.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.Head);
-            float rest = head.position.y;
             Scanned(); Build();
-            using (var play = new Player(go, Controller(Kind.Base)))
+            var fx = Controller(Kind.FX);
+            using (var play = new Player(go, fx))
             {
-                play.Hips(1); play.animator.SetBool("ShoeHeightSync/Hold", true); play.Run();
-                Assert.That(play.animator.GetBoneTransform(HumanBodyBones.Head).position.y, Is.EqualTo(rest + 0.060f).Within(1e-3f));
+                int layer = Array.FindIndex(fx.layers, l => l.name == "ShoeHeight Level");
+                string At(params string[] names) => names.FirstOrDefault(n => play.animator.GetCurrentAnimatorStateInfo(layer).IsName(n)) ?? "?";
+                string Wear(int outfit, int frames) { play.Set(Mannequin.Outfit, outfit); play.Run(frames); return At("Shoe 1", "Shoe 1 taken off", "Shoe 2", "No shoe", "As uploaded"); }
+                play.Set("IsLocal", 1); play.Set(BuildPass.Param, 1); play.Set("TrackingType", 3);
+                Assert.That(Wear(2, 60), Is.EqualTo("Shoe 1"));
+                Assert.That(Wear(3, 6), Is.EqualTo("Shoe 1 taken off"), "0.12 s without shoes");
+                Assert.That(Wear(1, 6), Is.EqualTo("Shoe 2"), "straight to the next shoes");
+                Assert.That(Wear(3, 40), Is.EqualTo("No shoe"));
+                Assert.That(Wear(2, 6), Is.EqualTo("Shoe 1"));
             }
         }
 
@@ -209,7 +239,10 @@ namespace ShoeHeightSync.Tests
             var states = Controller(Kind.FX).layers.SelectMany(l => l.stateMachine.states).Select(s => s.state).ToList();
             string Sets(string state) => string.Join(",", states.Single(s => s.name == state).behaviours.OfType<VRCAvatarParameterDriver>().SelectMany(b => b.parameters).Select(p => p.name.Split('/')[1] + p.value));
             Assert.That(Sets("Lie down"), Is.EqualTo("Busy1"));
-            Assert.That(Sets("Get up"), Is.EqualTo("Busy0,Lost1"));
+            Assert.That(Sets("Get up"), Is.EqualTo("Busy0"));
+            bool Moves(string state) => states.Single(s => s.name == state).behaviours.OfType<VRCAnimatorTemporaryPoseSpace>().Any();
+            Assert.That(Moves("Lie down"), Is.True);
+            Assert.That(Moves("Get up"), Is.False, "clearing is left to the View layer, which keeps the viewpoint of the shoes if the tool had not moved it");
         }
 
         [Test] public void Without_a_main_shoe_the_view_ball_stays()
@@ -272,7 +305,16 @@ namespace ShoeHeightSync.Tests
                 hips = animator.GetBoneTransform(HumanBodyBones.Hips);
             }
 
-            public void Run() { for (int i = 0; i < 25; i++) animator.Update(0.02f); }
+            /// <summary>Other tools turn Bool and Int parameters into Float ones while building, so go by the type it has now.</summary>
+            public void Set(string name, float value)
+            {
+                var type = animator.parameters.FirstOrDefault(p => p.name == name)?.type;
+                if (type == UnityEngine.AnimatorControllerParameterType.Float) animator.SetFloat(name, value);
+                else if (type == UnityEngine.AnimatorControllerParameterType.Int) animator.SetInteger(name, (int)value);
+                else if (type != null) animator.SetBool(name, value > 0.5f);
+            }
+
+            public void Run(int frames = 25) { for (int i = 0; i < frames; i++) animator.Update(0.02f); }
             public float Hips(int level) { animator.SetInteger("ShoeHeightSync/Level", level); Run(); return hips.position.y; }
             public void Dispose() { if (animator) animator.runtimeAnimatorController = null; }
         }
