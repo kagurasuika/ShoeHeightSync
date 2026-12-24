@@ -65,6 +65,8 @@ namespace ShoeHeightSync
             var notes = new Dictionary<Shoe, string>();
             Edit(cfg, () =>
             {
+                // Explicit rescan only. Never remove a GameObject, a manually configured row or the selected main shoe.
+                cfg.shoes.RemoveAll(s => s.mesh != cfg.main && Footwear.LegacySock(s));
                 foreach (var shoe in cfg.shoes)
                 {
                     if (!shoe.IsOn(feet.root)) { notes[shoe] = "已不在模型上"; continue; }
@@ -73,7 +75,7 @@ namespace ShoeHeightSync
                     if (Mathf.Abs(now - shoe.measuredMm) >= 0.1f) notes[shoe] = $"已变化：{shoe.measuredMm:0.0} → {now:0.0} mm";
                     shoe.measuredMm = now;
                 }
-                foreach (var found in feet.Scan().Where(f => cfg.shoes.All(s => s.mesh != f.mesh)))
+                foreach (var found in feet.Scan(new HashSet<Renderer>(cfg.shoes.Select(s => s.mesh))))
                 {
                     var shoe = new Shoe { mesh = found.mesh, measuredMm = found.dropMm, use = found.recommended };
                     cfg.shoes.Add(shoe);
@@ -100,7 +102,7 @@ namespace ShoeHeightSync
                 if (float.IsNaN(now)) list.Add($"{s.mesh.name}：测不到鞋底了");
                 else if (Mathf.Abs(now - s.measuredMm) > 0.5f) list.Add($"{s.mesh.name}：{s.measuredMm:0.0} → {now:0.0} mm");
             }
-            foreach (var f in feet.Scan().Where(f => f.recommended && cfg.shoes.All(s => s.mesh != f.mesh)))
+            foreach (var f in feet.Scan(new HashSet<Renderer>(cfg.shoes.Select(s => s.mesh))).Where(f => f.recommended))
                 list.Add($"发现新鞋子 {f.mesh.name}（低于地面 {f.dropMm:0.0} mm）");
             return list;
         }
