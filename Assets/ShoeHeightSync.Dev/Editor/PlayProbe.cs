@@ -74,19 +74,23 @@ namespace ShoeHeightSync.Dev
             {
                 var t = outfits.OrderByDescending(o => o.mm ?? 0).First(); // the postures are tried in the tallest shoe
                 Step(t.label + " again", t.mm, true, () => Set(parameter, t.value), true);
-                // Headset higher or lower than VRChat expects: SteamVR seated/standing, a playspace mover, leaning. The wearer still stands, so nothing may happen.
-                Step("headset lower", t.mm, true, () => me.Upright = 0.88f, true, 0);
-                Step("headset up and down", t.mm, true, () => wobble = true, true, 0);
-                // Leaning or bending the knees: the avatar's own pose tool may switch to a half crouch below 0.8, which is no reason to touch the viewpoint.
-                Step("bend and stretch", null, false, () => deep = true, false, 0);
-                Step("headset normal", t.mm, true, () => { wobble = deep = false; me.Upright = 1; }, false, 0);
-                Step("other shoe, lower", outfits[0].mm, true, () => { me.Upright = 0.88f; Set(parameter, outfits[0].value); }, true);
-                Step("back, lower", t.mm, true, () => Set(parameter, t.value), true);
-                // Getting down and up again keeps the viewpoint that belongs to the shoes.
-                Step("crouch", null, false, () => me.Upright = 0.5f, false, 0);
-                Step("stand up", t.mm, true, () => me.Upright = 1, false, 0);
-                Step("prone", null, false, () => me.Upright = 0.3f, false, 0);
-                Step("get up", t.mm, true, () => me.Upright = 1, false, 0);
+                if (vr)
+                {
+                    // Headset higher or lower than VRChat expects: SteamVR seated/standing, a playspace mover, leaning. The wearer still stands, so nothing may happen.
+                    Step("headset lower", t.mm, true, () => me.Upright = 0.88f, true, 0);
+                    Step("headset up and down", t.mm, true, () => wobble = true, true, 0);
+                    // Leaning or bending the knees: the avatar's own pose tool may switch to a half crouch below 0.8, which is no reason to touch the viewpoint.
+                    Step("bend and stretch", null, false, () => deep = true, false, 0);
+                    Step("headset normal", t.mm, true, () => { wobble = deep = false; me.Upright = 1; }, false, 0);
+                    Step("other shoe, lower", outfits[0].mm, true, () => { me.Upright = 0.88f; Set(parameter, outfits[0].value); }, true);
+                    Step("back, lower", t.mm, true, () => Set(parameter, t.value), true);
+                }
+                int stanceMoves = vr ? 0 : 2;
+                // VR keeps its view. Desktop can release and resample once per transition.
+                Step("crouch", null, false, () => me.Upright = 0.5f, false, stanceMoves);
+                Step("stand up", t.mm, true, () => me.Upright = 1, false, stanceMoves);
+                Step("prone", null, false, () => me.Upright = 0.3f, false, stanceMoves);
+                Step("get up", t.mm, true, () => me.Upright = 1, false, stanceMoves);
                 Step("sit", null, false, () => me.Seated = true);
                 Step("leave seat", t.mm, true, () => me.Seated = false);
                 Step("full-body", null, true, () => { me.VRMode = true; me.TrackingType = LyumaAv3Runtime.TrackingTypeIndex.HeadHandsHipFeet; });
@@ -108,7 +112,7 @@ namespace ShoeHeightSync.Dev
                 if (up |= now > -Fall) lowest = Mathf.Min(lowest, now); // after crouching or sitting, wait until the body has come up once
                 low = Mathf.Min(low, now); high = Mathf.Max(high, now);
                 if (Mathf.Abs(View() - seen) > 0.2f) { seen = View(); moves++; }
-                if (Is(Raise.Follow) != following && (following = !following)) sets++;
+                if (Is(BuildPass.Param + "/ViewOwned") != following && (following = !following)) sets++;
                 others |= Is(Raise.Busy); // another tool on the avatar moved the viewpoint
                 for (int i = 0; i < limbs.Length; i++) turn = Mathf.Max(turn, Quaternion.Angle(pose[i], limbs[i].localRotation));
                 if (wobble) me.Upright = (deep ? 0.82f : 0.9f) + (deep ? 0.12f : 0.06f) * Mathf.Sin(Time.time * 6);

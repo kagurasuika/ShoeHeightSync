@@ -29,19 +29,18 @@ namespace ShoeHeightSync
     public sealed class BuildPass : Plugin<BuildPass>
     {
         public override string QualifiedName => "local.shoe-height-sync";
-        public override string DisplayName => "鞋底高度同步";
+        public override string DisplayName => Setup.Name;
         internal const string Param = "ShoeHeightSync", Holder = "__ShoeHeightSync";
         const string One = Param + "/One", Worn = Param + "/Worn", Ready = Param + "/Ready";
         const float BootSeconds = 0.5f;
-        const float BareSeconds = 0.25f; // outfits often take the old shoes off a moment before the new ones are on
 
         protected override void Configure()
         {
-            InPhase(BuildPhase.Resolving).BeforePlugin("nadena.dev.modular-avatar").Run("核对鞋底高度", Verify);
+            InPhase(BuildPhase.Resolving).BeforePlugin("nadena.dev.modular-avatar").Run(Ui.Verify, Verify);
             InPhase(BuildPhase.Optimizing)
                 .AfterPlugin("nadena.dev.modular-avatar").AfterPlugin("com.puddingkc.ma2bt")
                 .BeforePlugin("dev.limitex.avatar-compressor").BeforePlugin("com.anatawa12.avatar-optimizer")
-                .WithRequiredExtension(typeof(AnimatorServicesContext), s => s.Run("按鞋底高度调整身高", Execute));
+                .WithRequiredExtension(typeof(AnimatorServicesContext), s => s.Run(Ui.Apply, Execute));
         }
 
         sealed class Carried { public string master = Param; public float main, viewY; }
@@ -68,18 +67,15 @@ namespace ShoeHeightSync
                 using (var feet = new Footwear(avatar))
                 {
                     var different = Setup.Differences(cfg, feet);
-                    if (different.Count > 0) Report(ErrorSeverity.NonFatal, "鞋底高度同步：和上次检测不同，请打开工具重新检测。" + string.Join("；", different), cfg);
+                    if (different.Count > 0) Report(ErrorSeverity.NonFatal, Ui.Different + string.Join(Ui.Separator, different), cfg);
                     StandOnMainShoe(ctx, cfg, feet);
                 }
-                if (cfg.method == ShoeHeightConfig.Method.Raise)
-                {
-                    // Local parameters cost no sync bits, but being listed is what carries them from one playable layer to the next.
-                    if (!cfg.TryGetComponent(out ModularAvatarParameters p)) p = cfg.gameObject.AddComponent<ModularAvatarParameters>();
-                    foreach (var (name, type) in new[] { (Raise.Level, ParameterSyncType.Int), (Raise.Busy, ParameterSyncType.Bool) })
-                        p.parameters.Add(new ParameterConfig { nameOrPrefix = name, remapTo = "", syncType = type, localOnly = true, saved = false });
-                }
+                // Local parameters bridge the FX and Base controllers without using sync bits.
+                if (!cfg.TryGetComponent(out ModularAvatarParameters p)) p = cfg.gameObject.AddComponent<ModularAvatarParameters>();
+                foreach (var (name, type) in new[] { (Raise.Level, ParameterSyncType.Int), (Raise.Busy, ParameterSyncType.Bool), (Raise.Lost, ParameterSyncType.Bool) })
+                    p.parameters.Add(new ParameterConfig { nameOrPrefix = name, remapTo = "", syncType = type, localOnly = true, saved = false });
             }
-            catch (InvalidOperationException e) { Report(ErrorSeverity.NonFatal, "鞋底高度同步：" + e.Message, cfg); }
+            catch (InvalidOperationException e) { Report(ErrorSeverity.NonFatal, e.Message, cfg); }
         }
 
         // Moves the floor to the sole of the main shoe. MA then raises the hips and the view ball together.
@@ -91,7 +87,7 @@ namespace ShoeHeightSync
             if (!adjuster)
             {
                 if (feet.root.GetComponentInChildren<ModularAvatarFloorAdjuster>(false))
-                { Report(ErrorSeverity.NonFatal, "鞋底高度同步：模型上有多个 MA Floor Adjuster，它们互相抵消，主鞋高度没有生效。请只保留一个。", cfg); return; }
+                { Report(ErrorSeverity.NonFatal, Ui.ConflictFloor, cfg); return; }
                 adjuster = Child(feet.root, "ShoeHeight Floor").gameObject.AddComponent<ModularAvatarFloorAdjuster>();
             }
             adjuster.transform.position = feet.root.position + feet.root.rotation * Vector3.up * (feet.floor - main);
@@ -106,7 +102,7 @@ namespace ShoeHeightSync
             try
             {
                 var used = configs.Where(c => c.enabled && c.gameObject.activeInHierarchy).ToArray();
-                if (used.Length > 1) { Report(ErrorSeverity.Error, "一个模型上只能有一个「鞋底高度同步」对象，请删掉多余的。", used); return; }
+                if (used.Length > 1) { Report(ErrorSeverity.Error, Ui.Duplicate, used); return; }
                 if (used.Length == 1) Install(ctx, used[0]);
             }
             finally { foreach (var c in configs) Object.DestroyImmediate(c); }
@@ -118,21 +114,20 @@ namespace ShoeHeightSync
             var avatar = root.GetComponent<VRCAvatarDescriptor>();
             var animator = root.GetComponent<Animator>();
             var armature = animator && animator.isHuman ? Footwear.Armature(animator) : null;
-            if (!avatar || !armature) { Report(ErrorSeverity.Error, "鞋底高度同步：没有找到 Humanoid 骨架根节点，已跳过。", cfg); return; }
+            if (!avatar || !armature) { Report(ErrorSeverity.Error, Ui.RigError, cfg); return; }
             var asc = ctx.Extension<AnimatorServicesContext>();
             if (!asc.ControllerContext.Controllers.TryGetValue(VRCAvatarDescriptor.AnimLayerType.FX, out var fx) || fx == null)
-            { Report(ErrorSeverity.Error, "鞋底高度同步：模型没有 FX 动画控制器，已跳过。", cfg); return; }
+            { Report(ErrorSeverity.Error, Ui.NoFx, cfg); return; }
 
-            bool raise = cfg.method == ShoeHeightConfig.Method.Raise, scale = true;
+            bool fullBodyCompensation = true;
             var rival = root.GetComponentsInChildren<VRCScaleConstraint>(true).FirstOrDefault(c => (c.TargetTransform ? c.TargetTransform : c.transform) == armature);
-            string conflict = rival || armature.GetComponent<UnityEngine.Animations.ScaleConstraint>() ? "已经有别的缩放约束在控制骨架"
-                : ScaleIsAnimated(asc, armature) ? "已经有动画在改变骨架的缩放（例如体型调节）" : null;
+            string conflict = rival || armature.GetComponent<UnityEngine.Animations.ScaleConstraint>() ? Ui.ScaleConstraint
+                : ScaleIsAnimated(asc, armature) ? Ui.ScaleAnimation : null;
             if (conflict != null)
             {
                 var where = rival ? rival.gameObject : armature.gameObject;
-                if (!raise) { Report(ErrorSeverity.Error, $"鞋底高度同步：{conflict}，两者会互相覆盖，已跳过。", where); return; }
-                Report(ErrorSeverity.NonFatal, $"鞋底高度同步：{conflict}，全身追踪时非主鞋的高度补足已跳过。桌面和半身不受影响。", where);
-                scale = false;
+                Report(ErrorSeverity.NonFatal, string.Format(Ui.ScaleError, conflict), where);
+                fullBodyCompensation = false;
             }
 
             var shoes = cfg.shoes.Where(s => s.use && s.IsOn(root) && s.Drop > Footwear.MinAdjust).ToList();
@@ -159,7 +154,7 @@ namespace ShoeHeightSync
 
             var holder = Child(root, Holder);
             var sizes = new List<string>();
-            if (scale)
+            if (fullBodyCompensation)
                 foreach (var level in levels.Append(bare).Prepend(new Level()))
                 {
                     float factor = Footwear.Factor(avatar.ViewPosition.y, level.offset);
@@ -178,13 +173,12 @@ namespace ShoeHeightSync
                     c.GlobalWeight = 1; c.Locked = true; c.IsActive = true;
                 }
 
-            if (raise && Raise.Install(asc, animator, rises) is string failed)
-            { Report(ErrorSeverity.Error, $"鞋底高度同步：{failed}，已跳过。", cfg); return; }
+            if (Raise.Install(asc, avatar, animator, rises) is string failed)
+            { Report(ErrorSeverity.Error, failed, cfg); return; }
 
             builder.VisibilityLayer();
             var synced = avatar.expressionParameters ? avatar.expressionParameters.FindParameter(carried.master) : null;
-            builder.LevelLayer(levels, bare, sizes, raise, carried.master, synced == null || synced.defaultValue > 0.5f);
-            if (!raise && cfg.flatFeet && FlatFeet(root, animator, holder) is Transform feet) builder.FeetLayer($"{Holder}/{feet.name}");
+            builder.LevelLayer(levels, bare, sizes, carried.master, synced == null || synced.defaultValue > 0.5f);
         }
 
         // Exported poses often key the armature at its normal size; only a different size is a conflict.
@@ -198,31 +192,6 @@ namespace ShoeHeightSync
                 if (asc.AnimationIndex.GetClipsForBinding(binding).Any(c => c.GetFloatCurve(binding)?.keys.Any(k => Mathf.Abs(k.value - size) > 0.001f) == true)) return true;
             }
             return false;
-        }
-
-        // Only when scaling is the chosen method. A shorter leg is fully stretched, and VRChat's IK then points the toes to reach the original ankle height.
-        // While standing still, hold the pitch of both feet at the rest pose instead.
-        static Transform FlatFeet(Transform root, Animator animator, Transform holder)
-        {
-            var feet = new[] { animator.GetBoneTransform(HumanBodyBones.LeftFoot), animator.GetBoneTransform(HumanBodyBones.RightFoot) };
-            if (feet.Any(f => !f)) return null;
-            foreach (var c in root.GetComponentsInChildren<VRCConstraintBase>(true))
-                if ((c is VRCRotationConstraint || c is VRCParentConstraint) && feet.Contains(c.TargetTransform ? c.TargetTransform : c.transform))
-                { Report(ErrorSeverity.NonFatal, "鞋底高度同步：脚骨上已有旋转约束，「站立时脚底放平」已跳过，缩放照常生效。", c.gameObject); return null; }
-            var group = Child(holder, "Feet");
-            for (int i = 0; i < 2; i++)
-            {
-                var rest = Child(holder, i == 0 ? "RestL" : "RestR");
-                rest.rotation = feet[i].rotation;
-                var c = Child(group, i == 0 ? "L" : "R").gameObject.AddComponent<VRCRotationConstraint>();
-                c.TargetTransform = feet[i];
-                c.Sources.Add(new VRCConstraintSource(rest, 1));
-                c.RotationAtRest = feet[i].localEulerAngles; c.RotationOffset = Vector3.zero; c.SolveInLocalSpace = false;
-                c.AffectsRotationX = true; c.AffectsRotationY = c.AffectsRotationZ = false;
-                c.GlobalWeight = 1; c.Locked = true; c.IsActive = true;
-            }
-            group.gameObject.SetActive(false);
-            return group;
         }
 
         static Transform Child(Transform parent, string name)
@@ -269,7 +238,7 @@ namespace ShoeHeightSync
                 var path = asc.ObjectPathRemapper.GetVirtualPathForObject(mesh.gameObject);
                 if (asc.AnimationIndex.GetClipsForObjectPath(path).Any(c => c.GetObjectCurveBindings().Any(b => b.path == path)
                     || c.GetFloatCurveBindings().Any(b => b.path == path && (b.propertyName.StartsWith("blendShape.") || b.propertyName.StartsWith("material.")))))
-                    Report(ErrorSeverity.NonFatal, $"鞋底高度同步：{mesh.name} 一直处于显示状态，但它的形态键或材质会变化。如果是靠这个隐藏鞋子，请在工具里指定「换装触发物体」，否则脱鞋后高度不会变回来。", mesh.gameObject);
+                    Report(ErrorSeverity.NonFatal, string.Format(Ui.Hidden, mesh.name), mesh.gameObject);
             }
 
             // Copies every curve that switches the object into an animator parameter, so the state machine can read it.
@@ -340,23 +309,38 @@ namespace ShoeHeightSync
             }
 
             /// <summary>Tallest visible shoe wins. All tracking modes share the one synced switch.</summary>
-            public void LevelLayer(List<Level> levels, Level bare, List<string> sizes, bool raise, string master, bool defaultOn)
+            public void LevelLayer(List<Level> levels, Level bare, List<string> sizes, string master, bool defaultOn)
             {
                 fx.Declare(master, AnimatorControllerParameterType.Bool, defaultOn ? 1 : 0);
                 fx.Declare("TrackingType", AnimatorControllerParameterType.Int);
-                if (raise) fx.Declare(Raise.Level, AnimatorControllerParameterType.Int);
+                fx.Declare(Raise.Level, AnimatorControllerParameterType.Int);
                 Float(Worn, 0);
-                bool split = raise && sizes.Count > 0 && fx.IsNumber("TrackingType"); // more than three points: scale instead
+                bool split = sizes.Count > 0 && fx.IsNumber("TrackingType"); // more than three points: scale instead
 
+                // Outfits often disable the old pair several frames before enabling the new pair. Keep the
+                // previous result (including full-body scale) until the winning pair has stayed put for 150 ms.
+                // A negative request means 'keep', not barefoot. No additional expression parameter is needed.
+                const string request = Param + "/StableShoe";
+                Float(request, -1);
                 var machine = Layer("ShoeHeight Level").StateMachine;
-                VirtualState State(string name, int value, string size, float length = 1f / 60)
+                var output = Layer("ShoeHeight Apply").StateMachine;
+                var apply = ImmutableList.CreateBuilder<VirtualStateTransition>();
+                VirtualState State(string name, int value, string size)
                 {
-                    var clip = Set(name, length, (Worn, size != null && size != sizes[0] ? 1 : 0));
+                    int id = apply.Count;
+                    var timer = VirtualClip.Create("Wait for " + name);
+                    var curve = new AnimationCurve(new Keyframe(0, -1, 0, float.PositiveInfinity), new Keyframe(.15f, id), new Keyframe(1, id));
+                    timer.SetFloatCurve("", typeof(Animator), request, curve);
+                    var candidate = machine.AddState(name, timer);
+                    candidate.WriteDefaultValues = writeDefaults;
+                    var clip = Set(name, 1f / 60, (Worn, size != null && size != sizes[0] ? 1 : 0));
                     foreach (var s in sizes) clip.SetFloatCurve(s, typeof(GameObject), "m_IsActive", Flat(s == (size ?? sizes[0]) ? 1 : 0));
-                    var state = machine.AddState(name, clip);
+                    var state = output.AddState(name, clip);
                     state.WriteDefaultValues = writeDefaults;
-                    if (raise) state.Behaviours = ImmutableList.Create<StateMachineBehaviour>(Raise.Drive(false, Raise.Set(Raise.Level, value)));
-                    return state;
+                    state.Behaviours = ImmutableList.Create<StateMachineBehaviour>(Raise.Drive(false, Raise.Set(Raise.Level, value)));
+                    if (id == 0) output.DefaultState = state;
+                    apply.Add(When.To(state, 0, fx.Above(request, id - .25f), fx.Below(request, id + .25f)));
+                    return candidate;
                 }
                 var any = ImmutableList.CreateBuilder<VirtualStateTransition>();
                 var off = State("As uploaded", 0, null);
@@ -364,81 +348,29 @@ namespace ShoeHeightSync
                 any.Add(When.To(off, 0, fx.Is(master, false)));
                 any.Add(When.To(off, 0, fx.Is(Ready, false)));
 
-                // With trackers the height comes from the size, without them from the Level parameter.
-                IEnumerable<(string name, int value, string size, AnimatorCondition[] when)> Ways(string name, Level level, IEnumerable<AnimatorCondition> when)
+                void Add(string name, Level level, IEnumerable<AnimatorCondition> when)
                 {
                     var all = when.Append(fx.Is(master, true)).Append(fx.Is(Ready, true)).ToArray();
-                    if (raise) yield return (name, level.value, null, split ? all.Append(fx.Below("TrackingType", 3.5f)).ToArray() : all);
-                    if (!raise || split) yield return (raise ? name + " (full body)" : name, 0, level.size, split ? all.Append(fx.Above("TrackingType", 3.5f)).ToArray() : all);
+                    any.Add(When.To(Stay(name, level.value, null), 0, split ? all.Append(fx.Below("TrackingType", 3.5f)).ToArray() : all));
+                    if (split)
+                        any.Add(When.To(Stay(name + " (full body)", 0, level.size), 0, all.Append(fx.Above("TrackingType", 3.5f)).ToArray()));
                 }
+                var states = new Dictionary<string, VirtualState>();
+                VirtualState Stay(string name, int value, string size) => states.TryGetValue(name, out var s) ? s : states[name] = State(name, value, size);
 
-                var worn = new List<(VirtualState on, VirtualState leaving)>();
                 var taller = new List<AnimatorCondition>();
                 for (int i = 0; i < levels.Count; i++)
                 {
-                    var states = new Dictionary<string, VirtualState>();
-                    foreach (var v in levels[i].visible)
-                        foreach (var way in Ways($"Shoe {i + 1}", levels[i], taller.Append(fx.Is(v, true))))
-                        {
-                            if (!states.TryGetValue(way.name, out var on))
-                            {
-                                states[way.name] = on = State(way.name, way.value, way.size);
-                                worn.Add((on, State(way.name + " taken off", way.value, way.size, BareSeconds)));
-                            }
-                            any.Add(When.To(on, 0, way.when));
-                        }
+                    foreach (var v in levels[i].visible) Add($"Shoe {i + 1}", levels[i], taller.Append(fx.Is(v, true)));
                     taller.AddRange(levels[i].visible.Select(v => fx.Is(v, false)));
                 }
-
-                // Bare feet count only after a moment without any shoe; until then the last height stays, so the body does not dip while clothes change.
-                var none = Ways("No shoe", bare, taller).Select(w => (state: State(w.name, w.value, w.size), w.when)).ToList();
-                List<VirtualStateTransition> ToBare(VirtualState except = null) => none.Where(n => n.state != except).Select(n => When.To(n.state, 0, n.when)).ToList();
-                off.Transitions = ToBare().ToImmutableList();
-                foreach (var (state, _) in none) state.Transitions = ToBare(state).ToImmutableList();
-                foreach (var (on, leaving) in worn)
-                {
-                    on.Transitions = ImmutableList.Create(When.To(leaving, 0, taller.ToArray()));
-                    var later = ToBare(); foreach (var t in later) t.ExitTime = 1;
-                    leaving.Transitions = later.ToImmutableList();
-                }
+                Add("No shoe", bare, taller);
                 machine.AnyStateTransitions = any.ToImmutable();
-            }
-
-            /// <summary>Feet are held flat only while standing still. Never with foot trackers, and never seated, in a station or AFK.</summary>
-            public void FeetLayer(string path)
-            {
-                fx.Declare("Grounded", AnimatorControllerParameterType.Bool); fx.Declare("Seated", AnimatorControllerParameterType.Bool);
-                fx.Declare("InStation", AnimatorControllerParameterType.Bool); fx.Declare("AFK", AnimatorControllerParameterType.Bool);
-                fx.Declare("VelocityMagnitude", AnimatorControllerParameterType.Float); fx.Declare("Upright", AnimatorControllerParameterType.Float);
-                fx.Declare("TrackingType", AnimatorControllerParameterType.Int);
-
-                if (new[] { "VelocityMagnitude", "Upright", "TrackingType" }.Any(n => !fx.IsNumber(n)))
-                { Report(ErrorSeverity.NonFatal, "鞋底高度同步：FX 里 VelocityMagnitude、Upright 或 TrackingType 的参数类型不是数值，「站立时脚底放平」已跳过，缩放照常生效。"); return; }
-
-                var machine = Layer("ShoeHeight Feet").StateMachine;
-                VirtualState State(string name, float on)
-                {
-                    var clip = VirtualClip.Create(name);
-                    clip.SetFloatCurve(path, typeof(GameObject), "m_IsActive", Flat(on));
-                    var s = machine.AddState(name, clip);
-                    s.WriteDefaultValues = writeDefaults;
-                    return s;
-                }
-                var free = State("Free", 0); var flat = State("Flat", 1);
-                machine.DefaultState = free;
-
-                // TrackingType 5 and 6 mean real foot trackers.
-                var enter = new[] { fx.Is(Worn, true), fx.Is("Grounded", true), fx.Is("Seated", false), fx.Is("InStation", false), fx.Is("AFK", false),
-                    fx.Below("VelocityMagnitude", 0.03f), fx.Above("Upright", 0.87f), fx.Below("TrackingType", 4.5f) };
-                var leave = new[] { fx.Is(Worn, false), fx.Is("Grounded", false), fx.Is("Seated", true), fx.Is("InStation", true), fx.Is("AFK", true),
-                    fx.Above("VelocityMagnitude", 0.05f), fx.Below("Upright", 0.82f), fx.Above("TrackingType", 4.5f) };
-
-                free.Transitions = ImmutableList.Create(When.To(flat, 0, enter));
-                flat.Transitions = leave.Select(c => When.To(free, 0, c)).ToImmutableList();
+                output.AnyStateTransitions = apply.ToImmutable();
             }
         }
 
-        static void Report(ErrorSeverity severity, string text, params Object[] where) => ErrorReport.ReportError(new Message(severity, text, where));
+        static void Report(ErrorSeverity severity, string text, params Object[] where) => ErrorReport.ReportError(new Message(severity, Setup.Name + Ui.Colon + text, where));
 
         sealed class Message : SimpleError
         {

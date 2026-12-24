@@ -13,7 +13,37 @@ namespace ShoeHeightSync
     /// <summary>Adds the one child object to the avatar and keeps its shoe list up to date. Every edit can be undone.</summary>
     internal static class Setup
     {
-        public const string Name = "鞋底高度同步";
+        public const string Name = "ShoeHeightSync";
+
+        // The hierarchy is branded independently of the in-game toggle and editor language.
+        const string LegacyName = "鞋底高度同步";
+        static bool LegacyMenu(ShoeHeightConfig cfg) => cfg.menuItem && cfg.menuItem.name == LegacyName
+            && cfg.menuItem.TryGetComponent(out ModularAvatarMenuItem item) && item.Control?.parameter?.name == BuildPass.Param;
+        internal static bool HasLegacyNames(ShoeHeightConfig cfg) => cfg.name == LegacyName || LegacyMenu(cfg);
+        internal static void RenameLegacy(ShoeHeightConfig cfg)
+        {
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            void Rename(GameObject go)
+            {
+                Undo.RecordObject(go, Ui.Rename);
+                go.name = Name;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(go);
+            }
+            if (cfg.name == LegacyName) Rename(cfg.gameObject);
+            if (LegacyMenu(cfg))
+            {
+                var item = cfg.menuItem.GetComponent<ModularAvatarMenuItem>();
+                if (string.IsNullOrEmpty(item.label))
+                {
+                    Undo.RecordObject(item, Ui.Rename);
+                    item.label = LegacyName;
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(item);
+                }
+                Rename(cfg.menuItem);
+            }
+            Undo.CollapseUndoOperations(group);
+        }
 
         public static void Edit(ShoeHeightConfig cfg, Action change)
         {
@@ -50,7 +80,8 @@ namespace ShoeHeightSync
             menu.transform.SetParent(cfg.transform, false);
             var item = menu.AddComponent<ModularAvatarMenuItem>();
             item.Control = new VRCExpressionsMenu.Control
-            { name = Name, type = VRCExpressionsMenu.Control.ControlType.Toggle, value = 1, parameter = new VRCExpressionsMenu.Control.Parameter { name = BuildPass.Param } };
+            { name = LegacyName, type = VRCExpressionsMenu.Control.ControlType.Toggle, value = 1, parameter = new VRCExpressionsMenu.Control.Parameter { name = BuildPass.Param } };
+            item.label = LegacyName;
             item.isDefault = DefaultOn(Parameters(cfg));
             menu.AddComponent<ModularAvatarMenuInstaller>();
             Edit(cfg, () => cfg.menuItem = menu);
@@ -69,17 +100,17 @@ namespace ShoeHeightSync
                 cfg.shoes.RemoveAll(s => s.mesh != cfg.main && Footwear.LegacySock(s));
                 foreach (var shoe in cfg.shoes)
                 {
-                    if (!shoe.IsOn(feet.root)) { notes[shoe] = "已不在模型上"; continue; }
+                    if (!shoe.IsOn(feet.root)) { notes[shoe] = Ui.Gone; continue; }
                     float now = Mathf.Round(feet.Measure(shoe.mesh, shoe.Trigger) * 10000) / 10;
-                    if (float.IsNaN(now)) { notes[shoe] = shoe.manual ? "测不到鞋底，使用手动高度" : "测不到鞋底，请改用手动高度"; continue; }
-                    if (Mathf.Abs(now - shoe.measuredMm) >= 0.1f) notes[shoe] = $"已变化：{shoe.measuredMm:0.0} → {now:0.0} mm";
+                    if (float.IsNaN(now)) { notes[shoe] = shoe.manual ? Ui.UseManual : Ui.SetManual; continue; }
+                    if (Mathf.Abs(now - shoe.measuredMm) >= 0.1f) notes[shoe] = string.Format(Ui.Delta, shoe.measuredMm, now);
                     shoe.measuredMm = now;
                 }
                 foreach (var found in feet.Scan(new HashSet<Renderer>(cfg.shoes.Select(s => s.mesh))))
                 {
                     var shoe = new Shoe { mesh = found.mesh, measuredMm = found.dropMm, use = found.recommended };
                     cfg.shoes.Add(shoe);
-                    notes[shoe] = found.note ?? "新增";
+                    notes[shoe] = found.note ?? Ui.New;
                 }
                 if (cfg.mainChosen) return;
                 var outfit = OutfitState.For(feet.root, null);
@@ -96,14 +127,14 @@ namespace ShoeHeightSync
             var list = new List<string>();
             foreach (var s in cfg.shoes.Where(s => s.use))
             {
-                if (!s.IsOn(feet.root)) { list.Add($"{(s.mesh ? s.mesh.name : "有一双鞋")}：已不在模型上"); continue; }
+                if (!s.IsOn(feet.root)) { list.Add((s.mesh ? s.mesh.name : Ui.SomeShoe) + Ui.Colon + Ui.Gone); continue; }
                 if (s.manual) continue;
                 float now = feet.Measure(s.mesh, s.Trigger) * 1000;
-                if (float.IsNaN(now)) list.Add($"{s.mesh.name}：测不到鞋底了");
-                else if (Mathf.Abs(now - s.measuredMm) > 0.5f) list.Add($"{s.mesh.name}：{s.measuredMm:0.0} → {now:0.0} mm");
+                if (float.IsNaN(now)) list.Add(s.mesh.name + Ui.Colon + Ui.MissingSole);
+                else if (Mathf.Abs(now - s.measuredMm) > 0.5f) list.Add(s.mesh.name + Ui.Colon + $"{s.measuredMm:0.0} → {now:0.0} mm");
             }
             foreach (var f in feet.Scan(new HashSet<Renderer>(cfg.shoes.Select(s => s.mesh))).Where(f => f.recommended))
-                list.Add($"发现新鞋子 {f.mesh.name}（低于地面 {f.dropMm:0.0} mm）");
+                list.Add(string.Format(Ui.Found, f.mesh.name, f.dropMm));
             return list;
         }
 
@@ -145,7 +176,7 @@ namespace ShoeHeightSync
             foreach (var target in avatar.GetComponentsInChildren<AvatarTagComponent>(true).Where(c => c.GetType().Name == "ModularAvatarMenuInstallTarget"))
                 using (var data = new SerializedObject(target))
                     if (data.FindProperty("installer")?.objectReferenceValue == installer) return target.transform.parent.name;
-            return installer.installTargetMenu ? installer.installTargetMenu.name : "根菜单";
+            return installer.installTargetMenu ? installer.installTargetMenu.name : Ui.Root;
         }
     }
 }

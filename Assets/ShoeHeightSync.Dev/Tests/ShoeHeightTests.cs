@@ -40,7 +40,7 @@ namespace ShoeHeightSync.Tests
         {
             LogAssert.ignoreFailingMessages = true; // this runs every NDMF plugin in the project, and others may log errors about such a bare avatar
             return ErrorReport.CaptureErrors(() => AvatarProcessor.ProcessAvatar(go)).Select(e => e.TheError).OfType<SimpleError>()
-                .Select(e => e.TitleKey).Where(t => t.Contains("鞋底高度同步")).ToList();
+                .Select(e => e.TitleKey).Where(t => t.StartsWith(Setup.Name + Ui.Colon)).ToList();
         }
 
         AnimatorController Controller(Kind kind) => avatar.baseAnimationLayers.First(l => l.type == kind).animatorController as AnimatorController;
@@ -95,9 +95,9 @@ namespace ShoeHeightSync.Tests
             {
                 var sole = preview.VisibleSole(boots);
                 Assert.That(sole * 1000, Is.EqualTo(-Depth("Boots")).Within(0.11f));
-                var wrong = Preview.Fit.For(cfg, feet, boots.Drop);
+                var wrong = Preview.Fit.For(feet, boots.Drop);
                 Assert.That(wrong.Y(sole) * 1000, Is.EqualTo(3.5f - Depth("Boots")).Within(0.11f));
-                var correct = Preview.Fit.For(cfg, feet, Depth("Boots") * 0.001f);
+                var correct = Preview.Fit.For(feet, Depth("Boots") * 0.001f);
                 Assert.That(correct.Y(sole), Is.EqualTo(0).Within(0.00011f));
                 Assert.That(boots.measuredMm, Is.EqualTo(3.5f));
             }
@@ -137,7 +137,27 @@ namespace ShoeHeightSync.Tests
             Object.DestroyImmediate(added);
             var notes = Rescan(cfg);
             Assert.That(cfg.shoes.Count, Is.EqualTo(4), "a removed shoe is flagged, not dropped");
-            Assert.That(notes[cfg.shoes.Last()], Does.Contain("不在"));
+            Assert.That(notes[cfg.shoes.Last()], Is.EqualTo(Ui.Gone));
+        }
+
+        [Test] public void Rename_is_opt_in_and_preserves_the_game_menu_label()
+        {
+            var cfg = Scanned();
+            var toggle = cfg.menuItem.GetComponent<ModularAvatarMenuItem>();
+            Assert.That(cfg.name, Is.EqualTo("ShoeHeightSync"));
+            Assert.That(toggle.name, Is.EqualTo(cfg.name));
+            cfg.name = toggle.name = "鞋底高度同步";
+            toggle.label = "";
+            Rescan(cfg);
+            Assert.That(Setup.HasLegacyNames(cfg), Is.True);
+            Setup.RenameLegacy(cfg);
+            Assert.That(toggle.label, Is.EqualTo("鞋底高度同步"));
+            Assert.That(Setup.HasLegacyNames(cfg), Is.False);
+            cfg.name = "My shoes"; toggle.name = "鞋底高度同步"; toggle.label = "My switch";
+            Setup.RenameLegacy(cfg);
+            Assert.That(cfg.name, Is.EqualTo("My shoes"));
+            Assert.That(toggle.label, Is.EqualTo("My switch"));
+            Assert.That(toggle.name, Is.EqualTo(Setup.Name));
         }
 
         // ---- building ----
@@ -154,7 +174,7 @@ namespace ShoeHeightSync.Tests
         {
             Scanned(); Build();
             var ours = avatar.expressionParameters.parameters.Where(p => p.name.StartsWith(BuildPass.Param)).ToDictionary(p => p.name, p => p.networkSynced);
-            Assert.That(ours, Is.EquivalentTo(new Dictionary<string, bool> { { BuildPass.Param, true }, { Raise.Level, false }, { Raise.Busy, false } }));
+            Assert.That(ours, Is.EquivalentTo(new Dictionary<string, bool> { { BuildPass.Param, true }, { Raise.Level, false }, { Raise.Busy, false }, { Raise.Lost, false } }));
         }
 
         [Test] public void Every_level_moves_the_body_by_exactly_its_offset()
@@ -186,27 +206,39 @@ namespace ShoeHeightSync.Tests
                 }
         }
 
-        /// <summary>Upright changes with every crouch, and for good when the headset sits higher or lower than VRChat expects. Moving the view because of it made the avatar jump again and again.</summary>
-        [Test] public void The_view_is_moved_for_shoes_only_and_not_for_the_headset_height()
+        [Test] public void Only_desktop_can_release_an_owned_view_on_a_stance_change()
         {
             Scanned(); Build();
-            var view = Layer(Controller(Kind.Base), "ShoeHeight View").stateMachine;
-            Assert.That(view.anyStateTransitions, Is.Empty);
-            Assert.That(view.states.SelectMany(s => s.state.transitions).SelectMany(t => t.conditions).Select(c => c.parameter), Has.None.EqualTo("Upright"));
-            foreach (var kept in view.states.Select(s => s.state).Where(s => s.name.StartsWith("View ")))
-                Assert.That(kept.transitions.Where(t => t.conditions.Any(c => c.parameter == Raise.Still)).All(t => t.conditions.Any(c => c.parameter == Raise.Level && c.mode == AnimatorConditionMode.NotEqual)), "standing up alone is no reason to move the view");
-            foreach (var control in view.states.SelectMany(s => s.state.behaviours).OfType<VRCAnimatorTrackingControl>())
-                Assert.That(control.trackingHead, Is.EqualTo(VRC_AnimatorTrackingControl.TrackingType.NoChange), "the head stays with the wearer");
+            var controller = Controller(Kind.Base);
+            var view = Layer(controller, "ShoeHeight View").stateMachine;
+            var ours = controller.layers.Where(l => l.name.StartsWith("ShoeHeight ")).ToArray();
+            Assert.That(ours.SelectMany(l => l.stateMachine.states).SelectMany(s => s.state.behaviours).OfType<VRCAnimatorTrackingControl>(), Is.Empty);
+            Assert.That(view.anyStateTransitions, Has.Length.EqualTo(3));
+            foreach (var exit in view.anyStateTransitions)
+            {
+                Assert.That(exit.conditions.Any(c => c.parameter == "VRMode" && c.mode == AnimatorConditionMode.Equals && c.threshold == 0), Is.True);
+                Assert.That(exit.conditions.Any(c => c.parameter == BuildPass.Param + "/ViewOwned" && c.mode == AnimatorConditionMode.If), Is.True);
+                Assert.That(exit.conditions.Any(c => c.parameter == Raise.Busy && c.mode == AnimatorConditionMode.IfNot), Is.True);
+                Assert.That(exit.destinationState.behaviours.OfType<VRCAnimatorTemporaryPoseSpace>().Single().enterPoseSpace, Is.False);
+            }
         }
 
-        [Test] public void The_view_waits_for_a_standing_pose()
+        [Test] public void Desktop_sampling_requires_a_settled_pose_and_a_second_evaluation()
         {
             Scanned(); Build();
-            using (var play = new Player(go, Controller(Kind.Base)))
+            var controller = Controller(Kind.Base);
+            var weights = Layer(controller, "ShoeHeight Desktop weights");
+            Assert.That(weights.syncedLayerIndex, Is.GreaterThanOrEqualTo(0));
+            var view = Layer(controller, "ShoeHeight View").stateMachine;
+            var candidates = view.states.Select(s => s.state).Where(s => s.name.StartsWith("Desktop stable ")).ToArray();
+            Assert.That(candidates, Has.Length.EqualTo(9), "three nonzero levels × three poses");
+            foreach (var candidate in candidates)
             {
-                float Still(float upright, float speed = 0) { play.animator.SetFloat("Upright", upright); play.animator.SetFloat("VelocityMagnitude", speed); play.Run(); return play.animator.GetFloat(Raise.Still); }
-                Assert.That(new[] { Still(1), Still(0.81f), Still(1, 2), Still(1) }, Is.EqualTo(new[] { 1f, 1f, 0f, 1f }), "half a second after walking is enough");
-                Assert.That(new[] { Still(0.5f), Still(0.81f), Still(0.88f), Still(0.88f), Still(0.88f), Still(1.1f) }, Is.EqualTo(new[] { 0f, 0f, 0f, 0f, 1f, 1f }), "getting up takes longer: through the crouching pose");
+                Assert.That(candidate.behaviours.OfType<VRCAnimatorTemporaryPoseSpace>(), Is.Empty);
+                var enter = candidate.transitions.Single(t => t.destinationState.behaviours.OfType<VRCAnimatorTemporaryPoseSpace>().Any(b => b.enterPoseSpace));
+                Assert.That(enter.conditions.Any(c => c.parameter.StartsWith(BuildPass.Param + "/Desktop/") && c.mode == AnimatorConditionMode.Greater && c.threshold >= .999f), Is.True);
+                Assert.That(enter.conditions.Any(c => c.parameter == "Upright"), Is.True);
+                Assert.That(enter.conditions.Any(c => c.parameter == Raise.Level), Is.True);
             }
         }
 
@@ -216,15 +248,17 @@ namespace ShoeHeightSync.Tests
             var fx = Controller(Kind.FX);
             using (var play = new Player(go, fx))
             {
-                int layer = Array.FindIndex(fx.layers, l => l.name == "ShoeHeight Level");
+                int layer = Array.FindIndex(fx.layers, l => l.name == "ShoeHeight Apply");
                 string At(params string[] names) => names.FirstOrDefault(n => play.animator.GetCurrentAnimatorStateInfo(layer).IsName(n)) ?? "?";
-                string Wear(int outfit, int frames) { play.Set(Mannequin.Outfit, outfit); play.Run(frames); return At("Shoe 1", "Shoe 1 taken off", "Shoe 2", "No shoe", "As uploaded"); }
+                string Wear(int outfit, int frames) { play.Set(Mannequin.Outfit, outfit); play.Run(frames); return At("Shoe 1", "Shoe 2", "No shoe", "As uploaded"); }
                 play.Set("IsLocal", 1); play.Set(BuildPass.Param, 1); play.Set("TrackingType", 3);
                 Assert.That(Wear(2, 60), Is.EqualTo("Shoe 1"));
-                Assert.That(Wear(3, 6), Is.EqualTo("Shoe 1 taken off"), "0.12 s without shoes");
-                Assert.That(Wear(1, 6), Is.EqualTo("Shoe 2"), "straight to the next shoes");
+                Assert.That(Wear(3, 6), Is.EqualTo("Shoe 1"), "0.12 s without shoes");
+                Assert.That(Wear(1, 6), Is.EqualTo("Shoe 1"), "short-lived candidate");
+                Assert.That(Wear(1, 10), Is.EqualTo("Shoe 2"));
                 Assert.That(Wear(3, 40), Is.EqualTo("No shoe"));
-                Assert.That(Wear(2, 6), Is.EqualTo("Shoe 1"));
+                Assert.That(Wear(2, 6), Is.EqualTo("No shoe"));
+                Assert.That(Wear(2, 10), Is.EqualTo("Shoe 1"));
             }
         }
 
@@ -232,17 +266,22 @@ namespace ShoeHeightSync.Tests
         {
             var other = new AnimatorController(); other.AddLayer("Sleep tool"); other.AddParameter("Sleep", UnityEngine.AnimatorControllerParameterType.Bool);
             var machine = other.layers[0].stateMachine;
-            foreach (var enter in new[] { false, true }) machine.AddState(enter ? "Lie down" : "Get up").AddStateMachineBehaviour<VRCAnimatorTemporaryPoseSpace>().enterPoseSpace = enter;
+            foreach (var enter in new[] { false, true })
+            {
+                var pose = ScriptableObject.CreateInstance<VRCAnimatorTemporaryPoseSpace>();
+                pose.enterPoseSpace = enter;
+                machine.AddState(enter ? "Lie down" : "Get up").behaviours = new StateMachineBehaviour[] { pose };
+            }
             for (int i = 0; i < avatar.baseAnimationLayers.Length; i++)
                 if (avatar.baseAnimationLayers[i].type == Kind.FX) { avatar.baseAnimationLayers[i].isDefault = false; avatar.baseAnimationLayers[i].animatorController = other; }
             Scanned(); Build();
             var states = Controller(Kind.FX).layers.SelectMany(l => l.stateMachine.states).Select(s => s.state).ToList();
             string Sets(string state) => string.Join(",", states.Single(s => s.name == state).behaviours.OfType<VRCAvatarParameterDriver>().SelectMany(b => b.parameters).Select(p => p.name.Split('/')[1] + p.value));
             Assert.That(Sets("Lie down"), Is.EqualTo("Busy1"));
-            Assert.That(Sets("Get up"), Is.EqualTo("Busy0"));
+            Assert.That(Sets("Get up"), Is.EqualTo("Busy0,Lost1"));
             bool Moves(string state) => states.Single(s => s.name == state).behaviours.OfType<VRCAnimatorTemporaryPoseSpace>().Any();
             Assert.That(Moves("Lie down"), Is.True);
-            Assert.That(Moves("Get up"), Is.False, "clearing is left to the View layer, which keeps the viewpoint of the shoes if the tool had not moved it");
+            Assert.That(Moves("Get up"), Is.True, "leave the external exit behaviour intact");
         }
 
         [Test] public void Without_a_main_shoe_the_view_ball_stays()
@@ -261,11 +300,15 @@ namespace ShoeHeightSync.Tests
             Assert.That(avatar.ViewPosition.y, Is.EqualTo(Mannequin.ViewHeight + 0.010f).Within(1e-4f));
         }
 
-        [Test] public void Scaling_method_leaves_locomotion_alone()
+        [Test] public void Legacy_scale_settings_use_lift_and_keep_full_body_compensation()
         {
-            var cfg = Scanned(); cfg.method = ShoeHeightConfig.Method.Scale;
+            var cfg = Scanned();
+            var snapshot = UnityEditor.EditorJsonUtility.ToJson(cfg);
+            UnityEditor.EditorJsonUtility.FromJsonOverwrite("{\"method\":1,\"flatFeet\":true}", cfg);
+            Assert.That(UnityEditor.EditorJsonUtility.ToJson(cfg), Is.EqualTo(snapshot));
             Build();
-            Assert.That(Layer(Controller(Kind.Base), "ShoeHeight Body"), Is.Null);
+            Assert.That(Layer(Controller(Kind.Base), "ShoeHeight Body").blendingMode, Is.EqualTo(AnimatorLayerBlendingMode.Additive));
+            Assert.That(Layer(Controller(Kind.FX), "ShoeHeight Feet"), Is.Null);
             Assert.That(go.GetComponentsInChildren<VRCScaleConstraint>(true).Length, Is.EqualTo(4), "original, two shoes and bare feet");
         }
 
@@ -274,14 +317,14 @@ namespace ShoeHeightSync.Tests
             var size = new GameObject("BodySize"); size.transform.SetParent(go.transform, false);
             size.AddComponent<VRCScaleConstraint>().TargetTransform = go.transform.Find("Armature");
             Scanned();
-            Assert.That(Build().Single(), Does.Contain("全身追踪"));
+            Assert.That(Build().Single(), Does.Contain(string.Format(Ui.ScaleError, Ui.ScaleConstraint)));
             Assert.That(Layer(Controller(Kind.Base), "ShoeHeight Body"), Is.Not.Null);
         }
 
         [Test] public void Two_settings_objects_are_refused()
         {
             Scanned(); Setup.Create(avatar).name = "second";
-            Assert.That(Build(), Has.Some.Contains("只能有一个"));
+            Assert.That(Build(), Has.Some.Contains(Ui.Duplicate));
         }
 
         [Test] public void The_switch_may_be_renamed()

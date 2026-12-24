@@ -16,20 +16,13 @@ namespace ShoeHeightSync
     /// </summary>
     internal sealed class Preview : IDisposable
     {
-        /// <summary>What is done to the avatar: scaled about its origin, then lifted. The view ball ends up at viewY.</summary>
+        /// <summary>Preview the desktop / half-body lift without scaling the avatar.</summary>
         public struct Fit
         {
-            public float factor, lift, viewY;
-            public float Y(float y) => factor * y + lift;
-
-            public static Fit None(Footwear feet) => new Fit { factor = 1, viewY = feet.view.y };
-
-            public static Fit For(ShoeHeightConfig cfg, Footwear feet, float drop)
-            {
-                if (cfg.method == ShoeHeightConfig.Method.Raise) return new Fit { factor = 1, lift = drop, viewY = feet.view.y + drop };
-                float main = cfg.MainDrop(feet.root), view = feet.view.y + main, factor = Footwear.Factor(view, drop - main);
-                return new Fit { factor = factor, lift = view * (1 - factor) + factor * main, viewY = view };
-            }
+            public float lift, viewY;
+            public float Y(float y) => y + lift;
+            public static Fit None(Footwear feet) => For(feet, 0);
+            public static Fit For(Footwear feet, float drop) => new Fit { lift = drop, viewY = feet.view.y + drop };
         }
 
         sealed class Part { public Mesh mesh; public Matrix4x4 matrix; public bool owned; public Material[] materials; public float low, high; }
@@ -167,23 +160,22 @@ namespace ShoeHeightSync
             Texture result;
             try
             {
-                var cam = stage.camera;
-                var turn = Quaternion.Euler(0, yaw, 0);
-                cam.transform.SetPositionAndRotation(Centre(shot) - turn * Vector3.forward * 20, turn);
-                cam.orthographicSize = HalfHeight(shot, feet.view.y, zoom);
-                stage.lights[0].transform.rotation = turn * Quaternion.Euler(35, -30, 0);
-                stage.lights[1].transform.rotation = turn * Quaternion.Euler(-20, 150, 0);
-                var pivot = feet.armaturePivot;
-                var move = Matrix4x4.TRS(new Vector3(pivot.x * (1 - fit.factor), fit.lift, pivot.z * (1 - fit.factor)), Quaternion.identity, Vector3.one * fit.factor);
-                float centre = Centre(shot).y, radius = cam.orthographicSize + .025f;
-                foreach (var p in parts)
-                {
-                    if (fit.Y(p.low) > centre + radius || fit.Y(p.high) < centre - radius || p.mesh.subMeshCount == 0) continue;
-                    var model = move * p.matrix;
-                    for (int i = 0; i < p.materials.Length; i++)
-                        stage.DrawMesh(p.mesh, model, p.materials[i] ? p.materials[i] : plain, Mathf.Min(i, p.mesh.subMeshCount - 1));
-                }
-                stage.Render();
+            var cam = stage.camera;
+            var turn = Quaternion.Euler(0, yaw, 0);
+            cam.transform.SetPositionAndRotation(Centre(shot) - turn * Vector3.forward * 20, turn);
+            cam.orthographicSize = HalfHeight(shot, feet.view.y, zoom);
+            stage.lights[0].transform.rotation = turn * Quaternion.Euler(35, -30, 0);
+            stage.lights[1].transform.rotation = turn * Quaternion.Euler(-20, 150, 0);
+            var move = Matrix4x4.Translate(Vector3.up * fit.lift);
+            float centre = Centre(shot).y, radius = cam.orthographicSize + .025f;
+            foreach (var p in parts)
+            {
+                if (fit.Y(p.low) > centre + radius || fit.Y(p.high) < centre - radius || p.mesh.subMeshCount == 0) continue;
+                var model = move * p.matrix;
+                for (int i = 0; i < p.materials.Length; i++)
+                    stage.DrawMesh(p.mesh, model, p.materials[i] ? p.materials[i] : plain, Mathf.Min(i, p.mesh.subMeshCount - 1));
+            }
+            stage.Render();
             }
             finally { result = stage.EndPreview(); }
             // EndPreview returns the stage's reusable surface. Keep separate GPU copies for the two panels.

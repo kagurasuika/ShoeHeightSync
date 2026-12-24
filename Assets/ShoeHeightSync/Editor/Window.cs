@@ -21,21 +21,22 @@ namespace ShoeHeightSync
         string problem, outdated;
         bool stale = true, adding;
         GUIStyle foldout;
-        static readonly string[] Methods = { "抬高人物，视角一起升高", "缩小骨架，视角不动" };
 
-        [MenuItem("Tools/鞋底高度同步")]
+        [MenuItem("Tools/" + Setup.Name)]
         static void Open() => Show(Selection.activeGameObject ? Selection.activeGameObject.GetComponentInParent<VRCAvatarDescriptor>(true) : null);
 
         public static void Show(VRCAvatarDescriptor target)
         {
-            var w = GetWindow<Window>("鞋底高度同步");
+            var w = GetWindow<Window>(Setup.Name);
             if (target && target != w.avatar) w.SetAvatar(target);
             w.Focus();
         }
 
         void OnEnable()
         {
-            minSize = new Vector2(510, 480);
+            titleContent = new GUIContent(Setup.Name);
+            minSize = new Vector2(540, 520);
+            Ui.Changed += LanguageChanged;
             if (!avatar && Selection.activeGameObject) avatar = Selection.activeGameObject.GetComponentInParent<VRCAvatarDescriptor>(true);
             if (!avatar) avatar = FindObjectsOfType<VRCAvatarDescriptor>().FirstOrDefault();
             EditorApplication.hierarchyChanged += Changed;
@@ -45,6 +46,7 @@ namespace ShoeHeightSync
         }
         void OnDisable()
         {
+            Ui.Changed -= LanguageChanged;
             EditorApplication.hierarchyChanged -= Changed;
             Undo.undoRedoPerformed -= Changed;
             EditorApplication.playModeStateChanged -= PlayChanged;
@@ -53,6 +55,11 @@ namespace ShoeHeightSync
         void PlayChanged(PlayModeStateChange _) { Release(); Changed(); }
         void Release() { feet?.Dispose(); feet = null; }
         void Changed() { stale = true; Repaint(); }
+        void LanguageChanged()
+        {
+            notes.Clear(); problem = outdated = null;
+            Changed();
+        }
         void SetAvatar(VRCAvatarDescriptor value)
         {
             Release(); avatar = value; cfg = null; scroll = Vector2.zero; adding = false;
@@ -67,7 +74,7 @@ namespace ShoeHeightSync
                 if (cfg && check)
                 {
                     var diff = Setup.Differences(cfg, feet);
-                    if (diff.Count != 0) outdated = "请重新检测：" + string.Join("；", diff);
+                    if (diff.Count != 0) outdated = Ui.Rescan + string.Join(Ui.Separator, diff);
                 }
                 return true;
             }
@@ -95,7 +102,7 @@ namespace ShoeHeightSync
                 for (int i = 0; i < values.Length; i++)
                 {
                     var s = cfg.shoes[i];
-                    if (!float.IsFinite(values[i])) { notes[s] = "测量失败，请检查网格或手动填写高度"; continue; }
+                    if (!float.IsFinite(values[i])) { notes[s] = Ui.MeasureError; continue; }
                     s.measuredMm = Mathf.Round(values[i] * 10000) / 10;
                 }
             });
@@ -106,46 +113,53 @@ namespace ShoeHeightSync
             EditorGUILayout.Space(5);
             using (new EditorGUILayout.HorizontalScope())
             {
-                GUILayout.Label("鞋底高度同步   /   2.1.0", EditorStyles.boldLabel);
-                if (cfg) GUILayout.Label($"已启用 {cfg.shoes.Count(s => s.use)} / {cfg.shoes.Count}", EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+                GUILayout.Label(Setup.Name + "   /   2.1.2", EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
+                if (cfg) GUILayout.Label(string.Format(Ui.Enabled, cfg.shoes.Count(s => s.use), cfg.shoes.Count), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+                GUILayout.FlexibleSpace();
+                Ui.Picker();
             }
-            var next = (VRCAvatarDescriptor)EditorGUILayout.ObjectField("场景模型", avatar, typeof(VRCAvatarDescriptor), true);
+            var next = (VRCAvatarDescriptor)EditorGUILayout.ObjectField(Ui.Avatar, avatar, typeof(VRCAvatarDescriptor), true);
             if (next != avatar) { SetAvatar(next); GUIUtility.ExitGUI(); }
-            if (EditorApplication.isPlayingOrWillChangePlaymode) { EditorGUILayout.HelpBox("运行模式下不能编辑，请先退出 Play。", MessageType.Info); return; }
-            if (!avatar || EditorUtility.IsPersistent(avatar)) { EditorGUILayout.HelpBox("请选择场景里的模型根对象，或把它拖到上方。", MessageType.Info); return; }
+            if (EditorApplication.isPlayingOrWillChangePlaymode) { EditorGUILayout.HelpBox(Ui.Play, MessageType.Info); return; }
+            if (!avatar || EditorUtility.IsPersistent(avatar)) { EditorGUILayout.HelpBox(Ui.Choose, MessageType.Info); return; }
             var configs = avatar.GetComponentsInChildren<ShoeHeightConfig>(true);
-            if (configs.Length > 1) { EditorGUILayout.HelpBox("有多个鞋底高度同步配置，请只保留一个。", MessageType.Error); return; }
+            if (configs.Length > 1) { EditorGUILayout.HelpBox(Ui.Duplicate, MessageType.Error); return; }
             if (cfg != configs.FirstOrDefault()) { cfg = configs.FirstOrDefault(); expanded.Clear(); notes.Clear(); stale = true; }
             if (!cfg)
             {
-                EditorGUILayout.HelpBox("检测鞋底高度，在模型下新建配置和 MA 开关。高度调整只在构建副本中生成。", MessageType.Info);
-                if (GUILayout.Button("检测鞋子并添加到模型", GUILayout.Height(32))) { Scan(); GUIUtility.ExitGUI(); }
+                EditorGUILayout.HelpBox(Ui.Intro, MessageType.Info);
+                if (GUILayout.Button(Ui.Install, GUILayout.Height(32))) { Scan(); GUIUtility.ExitGUI(); }
                 if (problem != null) EditorGUILayout.HelpBox(problem, MessageType.Error);
                 return;
+            }
+            if (Setup.HasLegacyNames(cfg) && GUILayout.Button(Ui.Rename))
+            {
+                Setup.RenameLegacy(cfg);
+                GUIUtility.ExitGUI();
             }
             if (stale && Event.current.type == EventType.Layout) Prepare(true);
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button(new GUIContent("扫描鞋子", "重新检测并补充新鞋，保留已有设置"))) { Scan(); GUIUtility.ExitGUI(); }
-                if (GUILayout.Button(adding ? "取消添加" : "手动加一项")) { adding = !adding; GUIUtility.ExitGUI(); }
-                if (GUILayout.Button(new GUIContent("重新测量", "只更新列表内的测量值，不添加新鞋"))) { MeasureRows(); GUIUtility.ExitGUI(); }
-                if (GUILayout.Button("重新载入")) { SetAvatar(avatar); GUIUtility.ExitGUI(); }
+                if (GUILayout.Button(new GUIContent(Ui.Scan, Ui.ScanTip))) { Scan(); GUIUtility.ExitGUI(); }
+                if (GUILayout.Button(adding ? Ui.Cancel : Ui.Add)) { adding = !adding; GUIUtility.ExitGUI(); }
+                if (GUILayout.Button(new GUIContent(Ui.Measure, Ui.MeasureTip))) { MeasureRows(); GUIUtility.ExitGUI(); }
+                if (GUILayout.Button(Ui.Reload)) { SetAvatar(avatar); GUIUtility.ExitGUI(); }
             }
             if (!string.IsNullOrEmpty(problem)) EditorGUILayout.HelpBox(problem, MessageType.Error);
             if (feet == null) return;
             if (adding)
             {
-                var r = (Renderer)EditorGUILayout.ObjectField("加入鞋子网格", null, typeof(Renderer), true);
+                var r = (Renderer)EditorGUILayout.ObjectField(Ui.AddMesh, null, typeof(Renderer), true);
                 if (r) { Add(r); GUIUtility.ExitGUI(); }
             }
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox)) Way();
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox)) MainShoe();
             using (var list = new EditorGUILayout.ScrollViewScope(scroll))
             {
                 scroll = list.scrollPosition;
                 if (outdated != null) EditorGUILayout.HelpBox(outdated, MessageType.Warning);
-                if (cfg.shoes.Count == 0) EditorGUILayout.HelpBox("没有检测到鞋子，可以手动加入网格。", MessageType.Info);
+                if (cfg.shoes.Count == 0) EditorGUILayout.HelpBox(Ui.NoneFound, MessageType.Info);
                 int oldSocks = cfg.shoes.Count(s => s.mesh != cfg.main && Footwear.LegacySock(s));
-                if (oldSocks > 0) EditorGUILayout.HelpBox($"旧列表含 {oldSocks} 个袜类网格。点击「扫描鞋子」只从配置中移除它们，不删除模型物件。需保留的网格可先「手动加一项」指定。", MessageType.Info);
+                if (oldSocks > 0) EditorGUILayout.HelpBox(string.Format(Ui.Socks, oldSocks), MessageType.Info);
                 foreach (var shoe in cfg.shoes.ToArray()) Row(shoe);
             }
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
@@ -153,54 +167,44 @@ namespace ShoeHeightSync
                 var p = Setup.Parameters(cfg);
                 if (p)
                 {
-                    bool on = Setup.DefaultOn(p), changed = EditorGUILayout.Toggle("首次使用默认开启", on);
+                    bool on = Setup.DefaultOn(p), changed = EditorGUILayout.Toggle(Ui.Default, on);
                     if (changed != on) Setup.SetDefaultOn(cfg, p, changed);
                 }
-                else { EditorGUILayout.HelpBox("缺少 MA 参数 " + BuildPass.Param, MessageType.Warning); RepairButton(); }
+                else { EditorGUILayout.HelpBox(string.Format(Ui.MissingParam, BuildPass.Param), MessageType.Warning); RepairButton(); }
                 MenuPlace();
             }
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("全部预览", GUILayout.Height(26))) Comparison.Open(avatar, cfg, null);
+                if (GUILayout.Button(Ui.PreviewAll, GUILayout.Height(26))) Comparison.Open(avatar, cfg, null);
                 using (new EditorGUI.DisabledScope(!cfg.menuItem))
-                    if (GUILayout.Button("选中 MA 开关", GUILayout.Height(26))) { Selection.activeGameObject = cfg.menuItem; EditorGUIUtility.PingObject(cfg.menuItem); }
+                    if (GUILayout.Button(new GUIContent(Ui.Import, Ui.ImportTip), GUILayout.Height(26))) { Selection.activeGameObject = cfg.menuItem; EditorGUIUtility.PingObject(cfg.menuItem); }
             }
-            GUILayout.Label("修改即时写入配置，可撤销。请保存场景。开关占 1 bit，换装开关也需同步。", EditorStyles.wordWrappedMiniLabel);
+            GUILayout.Label(Ui.Footer, EditorStyles.wordWrappedMiniLabel);
             EditorGUILayout.Space(3);
         }
-        void Way()
+        void MainShoe()
         {
-            var way = (ShoeHeightConfig.Method)EditorGUILayout.Popup("调整方式", (int)cfg.method, Methods);
-            if (way != cfg.method) { Setup.Edit(cfg, () => cfg.method = way); Comparison.Refresh(cfg); GUIUtility.ExitGUI(); }
             var shoes = cfg.shoes.Where(s => s.use && s.IsOn(avatar.transform)).ToList();
-            var names = shoes.Select(s => Title(s, avatar).Replace("/", "∕")).Prepend("不使用（保持模型原来的高度）").ToArray();
+            var names = shoes.Select(s => Title(s, avatar).Replace("/", "∕")).Prepend(Ui.NoMain).ToArray();
             int now = shoes.FindIndex(s => s.mesh == cfg.main) + 1;
-            int next = EditorGUILayout.Popup(new GUIContent("主鞋", "上传时按主鞋设定基础站立高度与视角球。"), now, names.Select(n => new GUIContent(n)).ToArray());
+            int next = EditorGUILayout.Popup(new GUIContent(Ui.Main, Ui.MainTip), now, names.Select(n => new GUIContent(n)).ToArray());
             if (next != now) { Setup.Edit(cfg, () => { cfg.main = next == 0 ? null : shoes[next - 1].mesh; cfg.mainChosen = true; }); Comparison.Refresh(cfg); }
             float main = cfg.MainDrop(avatar.transform);
-            var foot = float.IsNaN(feet.barefootY) ? "未识别赤脚" : $"赤脚 {feet.barefootY * 1000:+0.0;-0.0;0.0} mm";
-            GUILayout.Label($"地面：{(feet.floor == 0 ? "模型原点" : "MA 地面调整器")}　{foot}　视角球 {feet.view.y:0.000} → {feet.view.y + main:0.000} m", EditorStyles.wordWrappedMiniLabel);
-            if (cfg.method == ShoeHeightConfig.Method.Raise)
-            {
-                float worst = shoes.Select(s => Mathf.Abs(1 - Footwear.Factor(feet.view.y + main, s.Drop - main))).DefaultIfEmpty(0).Max();
-                GUILayout.Label($"桌面、半身站稳后视角跟随。全身追踪用缩放补足差值（最多 {worst * 100:0.0}%），换鞋后请重新校准。", EditorStyles.wordWrappedMiniLabel);
-            }
-            else
-            {
-                bool flat = EditorGUILayout.ToggleLeft("站立不动时脚底放平（桌面和半身）", cfg.flatFeet);
-                if (flat != cfg.flatFeet) Setup.Edit(cfg, () => cfg.flatFeet = flat);
-            }
+            var foot = float.IsNaN(feet.barefootY) ? Ui.NoBare : string.Format(Ui.Bare, feet.barefootY * 1000);
+            GUILayout.Label(string.Format(Ui.FloorSummary, feet.floor == 0 ? Ui.Origin : Ui.Adjuster, foot, feet.view.y, feet.view.y + main), EditorStyles.wordWrappedMiniLabel);
+            float worst = shoes.Select(s => Mathf.Abs(1 - Footwear.Factor(feet.view.y + main, s.Drop - main))).DefaultIfEmpty(0).Max();
+            GUILayout.Label(string.Format(Ui.How, worst * 100), EditorStyles.wordWrappedMiniLabel);
         }
         internal static string Title(Shoe shoe, VRCAvatarDescriptor av)
         {
-            if (!shoe.mesh) return "（网格已丢失）";
+            if (!shoe.mesh) return Ui.LostMesh;
             var t = shoe.mesh.transform;
             return t.parent && t.parent != av.transform ? $"{t.parent.name} / {t.name}" : t.name;
         }
         void Row(Shoe shoe)
         {
             bool valid = shoe.IsOn(avatar.transform);
-            string path = valid ? AnimationUtility.CalculateTransformPath(shoe.mesh.transform, avatar.transform) : "网格或触发物体不在模型上";
+            string path = valid ? AnimationUtility.CalculateTransformPath(shoe.mesh.transform, avatar.transform) : Ui.BadPath;
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
                 using (new EditorGUILayout.HorizontalScope())
@@ -211,13 +215,12 @@ namespace ShoeHeightSync
                     var rect = GUILayoutUtility.GetRect(30, EditorGUIUtility.singleLineHeight, GUILayout.ExpandWidth(true));
                     bool open = EditorGUI.Foldout(rect, expanded.Contains(shoe), new GUIContent(Title(shoe, avatar), path), true, foldout);
                     if (open != expanded.Contains(shoe)) { if (open) expanded.Add(shoe); else expanded.Remove(shoe); GUIUtility.ExitGUI(); }
-                    if (shoe.mesh && shoe.mesh == cfg.main && shoe.use) GUILayout.Label("主鞋", EditorStyles.miniBoldLabel, GUILayout.Width(30));
+                    if (shoe.mesh && shoe.mesh == cfg.main && shoe.use) GUILayout.Label(Ui.Badge, EditorStyles.miniBoldLabel, GUILayout.ExpandWidth(false));
                     string result = $"{shoe.Drop * 1000:+0.0;-0.0;0.0} mm";
-                    if (cfg.method == ShoeHeightConfig.Method.Scale) result += $" → {Preview.Fit.For(cfg, feet, shoe.Drop).factor * 100:0.00}%";
-                    GUILayout.Label(new GUIContent(valid ? result : "请检查", notes.TryGetValue(shoe, out var hint) ? hint : path), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+                    GUILayout.Label(new GUIContent(valid ? result : Ui.Check, notes.TryGetValue(shoe, out var hint) ? hint : path), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
                     using (new EditorGUI.DisabledScope(!valid))
-                        if (GUILayout.Button("预览", GUILayout.Width(48))) Comparison.Open(avatar, cfg, shoe);
-                    if (GUILayout.Button(new GUIContent("×", "只从列表移除，不删除模型网格"), GUILayout.Width(24)))
+                        if (GUILayout.Button(Ui.Preview, GUILayout.Width(82))) Comparison.Open(avatar, cfg, shoe);
+                    if (GUILayout.Button(new GUIContent("×", Ui.Remove), GUILayout.Width(24)))
                     {
                         Setup.Edit(cfg, () => { cfg.shoes.Remove(shoe); if (cfg.main == shoe.mesh) cfg.main = null; });
                         expanded.Remove(shoe); notes.Remove(shoe); Comparison.Refresh(cfg); GUIUtility.ExitGUI();
@@ -227,13 +230,13 @@ namespace ShoeHeightSync
                 if (!expanded.Contains(shoe)) return;
                 if (valid) GUILayout.Label(path, EditorStyles.wordWrappedMiniLabel);
                 if (notes.TryGetValue(shoe, out string note)) GUILayout.Label(note, EditorStyles.wordWrappedMiniLabel);
-                using (new EditorGUI.DisabledScope(true)) EditorGUILayout.ObjectField("测量网格", shoe.mesh, typeof(Renderer), true);
-                bool manual = EditorGUILayout.Toggle("手动指定高度", shoe.manual);
-                float mm = shoe.manual ? EditorGUILayout.FloatField("低于地面 (mm)", shoe.manualMm) : shoe.manualMm;
-                float trim = EditorGUILayout.Slider(new GUIContent("额外微调 (mm)", "正数抬高，负数降低"), shoe.trimMm, -10, 10);
-                var trigger = (GameObject)EditorGUILayout.ObjectField(new GUIContent("换装触发物体", "一般留空；用材质或形态键隐藏时，指定随鞋一起开关的物体。"), shoe.trigger, typeof(GameObject), true);
+                using (new EditorGUI.DisabledScope(true)) EditorGUILayout.ObjectField(Ui.Mesh, shoe.mesh, typeof(Renderer), true);
+                bool manual = EditorGUILayout.Toggle(Ui.Manual, shoe.manual);
+                float mm = shoe.manual ? EditorGUILayout.FloatField(Ui.Depth, shoe.manualMm) : shoe.manualMm;
+                float trim = EditorGUILayout.Slider(new GUIContent(Ui.Trim, Ui.TrimTip), shoe.trimMm, -10, 10);
+                var trigger = (GameObject)EditorGUILayout.ObjectField(new GUIContent(Ui.Trigger, Ui.TriggerTip), shoe.trigger, typeof(GameObject), true);
                 if (trigger != shoe.trigger && trigger && (trigger == avatar.gameObject || !trigger.transform.IsChildOf(avatar.transform)))
-                { ShowNotification(new GUIContent("请选择当前模型下的触发物体")); trigger = shoe.trigger; }
+                { ShowNotification(new GUIContent(Ui.PickTrigger)); trigger = shoe.trigger; }
                 if (manual != shoe.manual || mm != shoe.manualMm || trim != shoe.trimMm || trigger != shoe.trigger)
                 {
                     bool remeasure = trigger != shoe.trigger;
@@ -241,50 +244,50 @@ namespace ShoeHeightSync
                         if (manual && !shoe.manual && mm == 0) mm = shoe.measuredMm;
                         shoe.manual = manual; shoe.manualMm = mm; shoe.trimMm = Mathf.Round(trim * 10) / 10; shoe.trigger = trigger;
                     });
-                    if (remeasure) { stale = true; notes[shoe] = "触发物体已变化，建议重新测量。"; }
+                    if (remeasure) { stale = true; notes[shoe] = Ui.ChangedTrigger; }
                     Comparison.Refresh(cfg);
                 }
-                if (shoe.mesh && GUILayout.Button("在场景中选中", EditorStyles.miniButton)) Selection.activeObject = shoe.mesh.gameObject;
+                if (shoe.mesh && GUILayout.Button(Ui.Select, EditorStyles.miniButton)) Selection.activeObject = shoe.mesh.gameObject;
             }
         }
         void Add(Renderer r)
         {
-            if (!r.transform.IsChildOf(avatar.transform) || r.transform == avatar.transform) { ShowNotification(new GUIContent("这个网格不在当前模型里")); return; }
+            if (!r.transform.IsChildOf(avatar.transform) || r.transform == avatar.transform) { ShowNotification(new GUIContent(Ui.OtherMesh)); return; }
             var shoe = cfg.shoes.FirstOrDefault(s => s.mesh == r);
             if (shoe == null)
             {
                 float drop = feet.Measure(r);
                 shoe = new Shoe { mesh = r, addedByHand = true, manual = float.IsNaN(drop), measuredMm = float.IsNaN(drop) ? 0 : Mathf.Round(drop * 10000) / 10 };
                 Setup.Edit(cfg, () => cfg.shoes.Add(shoe));
-                notes[shoe] = shoe.manual ? "测不到鞋底，请手动填写高度" : "手动加入";
+                notes[shoe] = shoe.manual ? Ui.ManualNeeded : Ui.ManualAdded;
                 scroll.y = float.MaxValue;
             }
             else if (!shoe.addedByHand) Setup.Edit(cfg, () => shoe.addedByHand = true);
             expanded.Add(shoe); adding = false; Comparison.Refresh(cfg);
         }
-        void RepairButton() { if (GUILayout.Button("修复开关（保留鞋子设置）")) { Setup.Repair(cfg); GUIUtility.ExitGUI(); } }
+        void RepairButton() { if (GUILayout.Button(Ui.Repair)) { Setup.Repair(cfg); GUIUtility.ExitGUI(); } }
         void MenuPlace()
         {
-            if (!cfg.menuItem) { EditorGUILayout.HelpBox("菜单开关对象已被删除。", MessageType.Warning); RepairButton(); return; }
+            if (!cfg.menuItem) { EditorGUILayout.HelpBox(Ui.Deleted, MessageType.Warning); RepairButton(); return; }
             var installer = cfg.menuItem.GetComponent<ModularAvatarMenuInstaller>();
             var place = Setup.MenuPlace(cfg, avatar);
             using (new EditorGUILayout.HorizontalScope())
             {
-                EditorGUILayout.LabelField("菜单位置", place ?? "没有放进任何菜单");
-                if (!installer && place == null && GUILayout.Button("放回根菜单", GUILayout.Width(100))) Undo.AddComponent<ModularAvatarMenuInstaller>(cfg.menuItem);
-                else if (installer && GUILayout.Button("更改位置…", GUILayout.Width(100))) installer.OpenSelectMenu();
+                EditorGUILayout.LabelField(Ui.Location, place ?? Ui.Unplaced);
+                if (!installer && place == null && GUILayout.Button(Ui.ToRoot, GUILayout.Width(130))) Undo.AddComponent<ModularAvatarMenuInstaller>(cfg.menuItem);
+                else if (installer && GUILayout.Button(Ui.Change, GUILayout.Width(130))) installer.OpenSelectMenu();
             }
             if (installer && Setup.DraggedInto(cfg))
             {
-                EditorGUILayout.HelpBox("已经拖进 MA 子菜单，同时保留安装器会出现两个开关。", MessageType.Warning);
-                if (GUILayout.Button("只保留子菜单里的开关")) Undo.DestroyObjectImmediate(installer);
+                EditorGUILayout.HelpBox(Ui.TwoToggles, MessageType.Warning);
+                if (GUILayout.Button(Ui.KeepOne)) Undo.DestroyObjectImmediate(installer);
             }
-            else if (installer && (installer.installTargetMenu || place == "根菜单"))
+            else if (installer && (installer.installTargetMenu || place == Ui.Root))
             {
-                var target = (VRCExpressionsMenu)EditorGUILayout.ObjectField("安装到子菜单（可空）", installer.installTargetMenu, typeof(VRCExpressionsMenu), false);
+                var target = (VRCExpressionsMenu)EditorGUILayout.ObjectField(Ui.Submenu, installer.installTargetMenu, typeof(VRCExpressionsMenu), false);
                 if (target != installer.installTargetMenu)
                 {
-                    Undo.RecordObject(installer, "更改菜单位置"); installer.installTargetMenu = target;
+                    Undo.RecordObject(installer, Ui.Move); installer.installTargetMenu = target;
                     EditorUtility.SetDirty(installer); PrefabUtility.RecordPrefabInstancePropertyModifications(installer);
                 }
             }
@@ -294,7 +297,8 @@ namespace ShoeHeightSync
     internal sealed class Comparison : EditorWindow
     {
         static readonly Color Ground = new Color(.35f,.9f,.45f), View = new Color(.35f,.7f,1f);
-        static readonly string[] Shots = { "鞋底", "全身", "眼位" }, Layouts = { "调整前", "调整后", "并排对照" };
+        static string[] Shots => new[] { Ui.Sole, Ui.Body, Ui.Eyes };
+        static string[] Layouts => new[] { Ui.Before, Ui.After, Ui.SideBySide };
         [SerializeField] VRCAvatarDescriptor avatar;
         [SerializeField] ShoeHeightConfig cfg;
         [SerializeField] Renderer mesh;
@@ -310,7 +314,7 @@ namespace ShoeHeightSync
         static Comparison current;
         internal static void Open(VRCAvatarDescriptor avatar, ShoeHeightConfig cfg, Shoe shoe)
         {
-            var w = GetWindow<Comparison>("鞋底高度同步 · 预览");
+            var w = GetWindow<Comparison>(Setup.Name + " · " + Ui.Preview);
             if (w.avatar != avatar || w.cfg != cfg || w.preview == null) w.Invalidate();
             w.avatar = avatar; w.cfg = cfg; w.mesh = shoe?.mesh; w.all = shoe == null;
             w.scroll = Vector2.zero; w.ResetCamera(); w.Repaint(); w.Focus();
@@ -322,15 +326,24 @@ namespace ShoeHeightSync
         }
         void OnEnable()
         {
-            current = this; minSize = new Vector2(580, 400);
+            current = this; minSize = new Vector2(600, 400);
+            Ui.Changed += LanguageChanged;
+            LanguageChanged();
             EditorApplication.hierarchyChanged += Invalidate; Undo.undoRedoPerformed += Invalidate;
             EditorApplication.playModeStateChanged += Mode;
         }
         void OnDisable()
         {
+            Ui.Changed -= LanguageChanged;
             if (current == this) current = null;
             EditorApplication.hierarchyChanged -= Invalidate; Undo.undoRedoPerformed -= Invalidate;
             EditorApplication.playModeStateChanged -= Mode; Release();
+        }
+        void LanguageChanged()
+        {
+            titleContent = new GUIContent(Setup.Name + " · " + Ui.Preview);
+            if (problem != null) dirty = true;
+            Repaint();
         }
         void Mode(PlayModeStateChange state) { if (state == PlayModeStateChange.ExitingEditMode) Close(); }
         void Release() { preview?.Dispose(); feet?.Dispose(); preview = null; feet = null; }
@@ -345,25 +358,25 @@ namespace ShoeHeightSync
         void OnGUI()
         {
             if (!avatar || !cfg || !cfg.transform.IsChildOf(avatar.transform) || EditorApplication.isPlayingOrWillChangePlaymode)
-            { Release(); EditorGUILayout.HelpBox("请从鞋底高度同步窗口重新选择模型。", MessageType.Info); return; }
+            { Release(); EditorGUILayout.HelpBox(Ui.Reselect, MessageType.Info); return; }
             var available = cfg.shoes.Where(s => s.IsOn(avatar.transform)).ToList();
-            if (available.Count == 0) { Release(); dirty = true; EditorGUILayout.HelpBox("没有可预览的网格。", MessageType.Info); return; }
+            if (available.Count == 0) { Release(); dirty = true; EditorGUILayout.HelpBox(Ui.NoMesh, MessageType.Info); return; }
             int index = Mathf.Max(0, available.FindIndex(s => s.mesh == mesh)); mesh = available[index].mesh;
             using (new EditorGUILayout.HorizontalScope())
             {
                 var choices = available.Select(s => Window.Title(s, avatar).Replace("/", "∕")).ToArray();
                 var next = EditorGUILayout.Popup(index, choices);
                 if (next != index) { mesh = available[next].mesh; all = false; scroll = Vector2.zero; Repaint(); GUIUtility.ExitGUI(); }
-                bool multi = GUILayout.Toggle(all, "全部衣服", GUILayout.Width(84));
+                bool multi = GUILayout.Toggle(all, Ui.All, GUILayout.Width(104));
                 if (multi != all) { all = multi; scroll = Vector2.zero; Repaint(); GUIUtility.ExitGUI(); }
-                if (GUILayout.Button("重新取样", GUILayout.Width(84))) { Invalidate(); GUIUtility.ExitGUI(); }
+                if (GUILayout.Button(Ui.Resample, GUILayout.Width(104))) { Invalidate(); GUIUtility.ExitGUI(); }
             }
             layout = GUILayout.Toolbar(layout, Layouts);
             using (new EditorGUILayout.HorizontalScope())
             {
                 var next = (Shot)GUILayout.Toolbar((int)shot, Shots);
                 if (next != shot) { shot = next; ResetCamera(); scroll = Vector2.zero; }
-                marks = GUILayout.Toggle(marks, "标记", GUILayout.Width(64));
+                marks = GUILayout.Toggle(marks, Ui.Marks, GUILayout.Width(90));
             }
             if (dirty && Event.current.type == EventType.Layout) Rebuild();
             if (preview == null) { if (problem != null) EditorGUILayout.HelpBox(problem, MessageType.Error); return; }
@@ -371,7 +384,7 @@ namespace ShoeHeightSync
             using (var list = new EditorGUILayout.ScrollViewScope(scroll))
             {
                 scroll = list.scrollPosition;
-                if (shoes.Count == 0) GUILayout.Label("没有勾选可预览的鞋子。", EditorStyles.centeredGreyMiniLabel);
+                if (shoes.Count == 0) GUILayout.Label(Ui.NoEnabled, EditorStyles.centeredGreyMiniLabel);
                 foreach (var s in shoes)
                 {
                     if (all) GUILayout.Label(Window.Title(s, avatar), EditorStyles.boldLabel);
@@ -382,12 +395,12 @@ namespace ShoeHeightSync
             }
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("左侧")) yaw = 90;
-                if (GUILayout.Button("正面")) yaw = 180;
-                if (GUILayout.Button("右侧")) yaw = 270;
-                if (GUILayout.Button("复位")) ResetCamera();
+                if (GUILayout.Button(Ui.Left)) yaw = 90;
+                if (GUILayout.Button(Ui.Front)) yaw = 180;
+                if (GUILayout.Button(Ui.Right)) yaw = 270;
+                if (GUILayout.Button(Ui.Reset)) ResetCamera();
             }
-            GUILayout.Label(all ? "拖动旋转，滚轮浏览。绿线为地面，蓝线为视角球。" : "拖动旋转，滚轮缩放。绿线为地面，蓝线为视角球。仅为几何预览。", EditorStyles.miniLabel);
+            GUILayout.Label(all ? Ui.DragAll : Ui.Drag, EditorStyles.wordWrappedMiniLabel);
         }
         void Compare(Rect area, Shoe shoe)
         {
@@ -398,13 +411,13 @@ namespace ShoeHeightSync
                 else if (e.type == EventType.ScrollWheel && !all) { zoom = Mathf.Clamp(zoom * Mathf.Pow(1.05f, -e.delta.y), .5f, 6); e.Use(); Repaint(); }
             }
             if (e.type != EventType.Repaint || area.width < 20) return;
-            var fit = Preview.Fit.For(cfg, feet, shoe.Drop);
+            var fit = Preview.Fit.For(feet, shoe.Drop);
             float before = preview.VisibleSole(shoe);
             var r = area;
             if (layout == 2) r.width = (area.width - 6) / 2;
-            if (layout != 1) Side(r, shoe, Preview.Fit.None(feet), "调整前", before);
+            if (layout != 1) Side(r, shoe, Preview.Fit.None(feet), Ui.Before, before);
             if (layout == 2) r.x += r.width + 6;
-            if (layout != 0) Side(r, shoe, fit, shoe.use ? "调整后" : "调整后（未启用）", fit.Y(before), true);
+            if (layout != 0) Side(r, shoe, fit, shoe.use ? Ui.After : Ui.Off, fit.Y(before), true);
         }
         void Side(Rect r, Shoe shoe, Preview.Fit fit, string title, float sole, bool adjusted = false)
         {
@@ -412,10 +425,10 @@ namespace ShoeHeightSync
             var label = new Rect(r.x + 6, r.y + 1, r.width - 12, 18);
             EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, header), new Color(.11f,.12f,.14f));
             float mm = sole * 1000;
-            var state = !float.IsFinite(mm) ? "未测到可见鞋底" : mm < -1 ? $"陷地 {-mm:0.0} mm" : mm > 1 ? $"离地 {mm:0.0} mm" : $"贴地 {mm:+0.0;-0.0;0.0} mm";
+            var state = !float.IsFinite(mm) ? Ui.NoSole : mm < -1 ? string.Format(Ui.Below, -mm) : mm > 1 ? string.Format(Ui.Above, mm) : string.Format(Ui.Touch, mm);
             Text(label, title + "    " + state, mm < -1 ? new Color(1,.55f,.5f) : mm > 1 ? new Color(1,.85f,.4f) : Ground);
             label.y += 17;
-            Text(label, $"比例 {fit.factor*100:0.00}%   抬高 {fit.lift*1000:0.#} mm   视角 {fit.viewY:0.000} m", new Color(.85f,.87f,.9f));
+            Text(label, string.Format(Ui.Lift, fit.lift * 1000, fit.viewY), new Color(.85f,.87f,.9f));
             r.yMin += header;
             float scale = Mathf.Min(EditorGUIUtility.pixelsPerPoint, 1600f / Mathf.Max(r.width, r.height));
             // Preserve a useful horizontal field of view even in a narrow side-by-side window.
@@ -427,7 +440,7 @@ namespace ShoeHeightSync
             {
                 EditorGUI.DrawRect(Rect.MinMaxRect(r.x, ground, r.xMax, r.yMax), new Color(1,.25f,.2f,.20f));
                 EditorGUI.DrawRect(new Rect(r.x, ground - 1, r.width, 2), Ground);
-                Text(new Rect(r.xMax - 38, ground + 1, 38, 17), "地面", Ground);
+                Text(new Rect(r.xMax - 46, ground + 1, 46, 17), Ui.Floor, Ground);
             }
             var ball = preview.Ball(shot, yaw, z, r.width / r.height, fit.viewY);
             if (ball.y > 0 && ball.y < 1)
@@ -448,11 +461,13 @@ namespace ShoeHeightSync
     [CustomEditor(typeof(ShoeHeightConfig))]
     internal sealed class ConfigEditor : Editor
     {
+        void OnEnable() => Ui.Changed += Repaint;
+        void OnDisable() => Ui.Changed -= Repaint;
         public override void OnInspectorGUI()
         {
             var cfg = (ShoeHeightConfig)target;
-            EditorGUILayout.HelpBox($"已记录 {cfg.shoes.Count(s => s.use)} 双鞋。高度调整只在上传时的副本里生成。", MessageType.Info);
-            if (GUILayout.Button("打开鞋底高度同步", GUILayout.Height(28))) Window.Show(cfg.GetComponentInParent<VRCAvatarDescriptor>(true));
+            EditorGUILayout.HelpBox(string.Format(Ui.Inspector, cfg.shoes.Count(s => s.use)), MessageType.Info);
+            if (GUILayout.Button(Ui.Open, GUILayout.Height(28))) Window.Show(cfg.GetComponentInParent<VRCAvatarDescriptor>(true));
         }
     }
 }

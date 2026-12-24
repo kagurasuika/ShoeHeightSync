@@ -80,28 +80,27 @@ namespace ShoeHeightSync
         public readonly float eyeY;
         public readonly Baker baker;
         readonly HashSet<Transform> footBones = new HashSet<Transform>();
-        public readonly Vector3 left, right, armaturePivot;
+        public readonly Vector3 left, right;
 
         public sealed class Found { public Renderer mesh; public float dropMm; public bool recommended; public string note; }
 
         public Footwear(VRCAvatarDescriptor avatar)
         {
-            if (!avatar) throw new InvalidOperationException("请选择带 VRC Avatar Descriptor 的模型。");
+            if (!avatar) throw new InvalidOperationException(Ui.Descriptor);
             root = avatar.transform;
             var adjuster = Adjuster(root);
             floor = adjuster ? Baker.AvatarSpace(root).MultiplyPoint3x4(adjuster.transform.position).y : 0;
             view = avatar.ViewPosition - Vector3.up * floor;
             var animator = root.GetComponent<Animator>();
-            if (!animator || !animator.isHuman) throw new InvalidOperationException("模型不是 Humanoid，无法识别脚骨。");
+            if (!animator || !animator.isHuman) throw new InvalidOperationException(Ui.Humanoid);
             armature = Armature(animator);
             leftFoot = animator.GetBoneTransform(HumanBodyBones.LeftFoot); rightFoot = animator.GetBoneTransform(HumanBodyBones.RightFoot);
-            if (!armature || !leftFoot || !rightFoot) throw new InvalidOperationException("没有找到独立的骨架根节点或脚骨。");
-            if (view.y < 0.05f) throw new InvalidOperationException("视角球高度异常，请先在 Avatar Descriptor 里设置好视角。");
+            if (!armature || !leftFoot || !rightFoot) throw new InvalidOperationException(Ui.NoRig);
+            if (view.y < 0.05f) throw new InvalidOperationException(Ui.ViewError);
             var toAvatar = Matrix4x4.Translate(Vector3.down * floor) * Baker.AvatarSpace(root);
             left = toAvatar.MultiplyPoint3x4(leftFoot.position); right = toAvatar.MultiplyPoint3x4(rightFoot.position);
             Transform le = animator.GetBoneTransform(HumanBodyBones.LeftEye), re = animator.GetBoneTransform(HumanBodyBones.RightEye);
             eyeY = le && re ? toAvatar.MultiplyPoint3x4((le.position + re.position) / 2).y : view.y;
-            armaturePivot = toAvatar.MultiplyPoint3x4(armature.position);
             CollectFootBones();
             baker = new Baker(toAvatar);
             MeasureBarefoot();
@@ -224,7 +223,7 @@ namespace ShoeHeightSync
                 float drop = Measure(r);
                 if (!float.IsFinite(drop)) continue;
                 list.Add(new Found { mesh = r, dropMm = Mathf.Round(drop * 10000f) / 10f, recommended = drop >= MinDrop,
-                    note = drop < MinDrop ? "鞋底没有明显低于地面，不需要调整" : null });
+                    note = drop < MinDrop ? Ui.TooLow : null });
             }
             return list.OrderBy(f => f.mesh.transform.GetSiblingIndex()).ToList();
         }

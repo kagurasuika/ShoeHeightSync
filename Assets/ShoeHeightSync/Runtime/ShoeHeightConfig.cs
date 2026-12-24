@@ -13,9 +13,6 @@ namespace ShoeHeightSync
     [DisallowMultipleComponent, AddComponentMenu("")]
     public sealed class ShoeHeightConfig : MonoBehaviour, IEditorOnly
     {
-        /// <summary>Raise: the whole avatar stands higher and the viewpoint goes up with it. Scale: the skeleton shrinks, the viewpoint stays.</summary>
-        public enum Method { Raise, Scale }
-
         [Serializable]
         public sealed class Shoe
         {
@@ -37,10 +34,8 @@ namespace ShoeHeightSync
         }
 
         public GameObject menuItem;
-        public Method method;
         [Tooltip("上传时就按这双鞋定好站立高度和视角球。留空则保持模型原来的高度。")] public Renderer main;
         public bool mainChosen;
-        public bool flatFeet = true;
         public List<Shoe> shoes = new List<Shoe>();
 
         /// <summary>How much the avatar and its view ball are raised for good at upload, in metres.</summary>
